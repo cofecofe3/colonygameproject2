@@ -26,18 +26,21 @@ static func combined_value(primary_value: int, secondary_value: int = 0) -> int:
 
 
 ## Чистое разрешение проверки по уже выпавшему значению d20.
-## Натуральные 1 и 20 — всегда крит. провал и крит. успех, независимо от сложности.
+## Натуральная 20 — всегда крит. успех. Крит. провал срабатывает при die <= crit_fail_max:
+## 1 — обычный порог, 0 — отключён («Удачливый»), 2 — «Неудачник».
 static func resolve(
 	die: int,
 	primary_value: int,
 	secondary_value: int = 0,
 	difficulty: int = 10,
-	modifier: int = 0
+	modifier: int = 0,
+	crit_fail_max: int = CRIT_FAIL_DIE
 ) -> Dictionary:
 	var clamped_die: int = clampi(die, 1, DIE_SIDES)
+	var fail_max: int = clampi(crit_fail_max, 0, DIE_SIDES - 1)
 	var total: int = clamped_die + combined_value(primary_value, secondary_value) + modifier
 	var outcome: Outcome = Outcome.FAILURE
-	if clamped_die == CRIT_FAIL_DIE:
+	if clamped_die <= fail_max:
 		outcome = Outcome.CRITICAL_FAILURE
 	elif clamped_die == CRIT_SUCCESS_DIE:
 		outcome = Outcome.CRITICAL_SUCCESS

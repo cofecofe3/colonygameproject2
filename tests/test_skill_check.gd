@@ -65,6 +65,40 @@ func test_die_outside_range_is_clamped() -> void:
 	eq(high["outcome"], Rules.Outcome.CRITICAL_SUCCESS, "приведённая 20 — крит. успех")
 
 
+func test_lucky_disables_critical_failure_and_resolves_by_total() -> void:
+	# «Удачливый»: +1 к броску и crit_fail_max = 0 — натуральная 1 не крит. провал.
+	var low: Dictionary = Rules.resolve(1, 2, 0, 10, 1, 0)
+	eq(low["total"], 4, "1 + 2 + 1 = 4")
+	eq(low["outcome"], Rules.Outcome.FAILURE, "низкая сумма — обычный провал")
+	eq(low["critical"], false, "крит. провала нет")
+
+	var high: Dictionary = Rules.resolve(1, 10, 0, 10, 1, 0)
+	eq(high["total"], 12, "1 + 10 + 1 = 12")
+	eq(high["outcome"], Rules.Outcome.SUCCESS, "при достаточной сумме натуральная 1 — успех")
+	eq(high["success"], true, "success=true")
+
+
+func test_unlucky_critical_failure_on_one_and_two() -> void:
+	# «Неудачник»: −1 к броску и crit_fail_max = 2.
+	var on_two: Dictionary = Rules.resolve(2, 10, 0, 5, -1, 2)
+	eq(on_two["total"], 11, "2 + 10 − 1 = 11")
+	eq(on_two["outcome"], Rules.Outcome.CRITICAL_FAILURE, "натуральная 2 при пороге 2 — крит. провал")
+	eq(on_two["critical"], true, "critical=true")
+
+	var on_three: Dictionary = Rules.resolve(3, 0, 0, 10, -1, 2)
+	eq(on_three["outcome"], Rules.Outcome.FAILURE, "натуральная 3 — обычный провал")
+	eq(on_three["critical"], false, "не критический")
+
+	var on_twenty: Dictionary = Rules.resolve(20, 0, 0, 999, -1, 2)
+	eq(on_twenty["outcome"], Rules.Outcome.CRITICAL_SUCCESS, "натуральная 20 всё ещё крит. успех")
+
+
+func test_crit_fail_max_is_clamped() -> void:
+	eq(Rules.resolve(1, 0, 0, 99, 0, -5)["outcome"], Rules.Outcome.FAILURE, "отрицательный порог не ломает проверку")
+	eq(Rules.resolve(19, 0, 0, 99, 0, 99)["outcome"], Rules.Outcome.CRITICAL_FAILURE, "порог 99 ограничен 19")
+	eq(Rules.resolve(20, 0, 0, 99, 0, 99)["outcome"], Rules.Outcome.CRITICAL_SUCCESS, "натуральная 20 остаётся крит. успехом")
+
+
 func test_seeded_rng_sequence_is_repeatable() -> void:
 	var first: RandomNumberGenerator = RandomNumberGenerator.new()
 	var second: RandomNumberGenerator = RandomNumberGenerator.new()
