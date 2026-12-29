@@ -1,7 +1,14 @@
-node_modules/
-dist/
-coverage/
-.vite/
+# Godot
+.godot/
+build/
+export_presets.cfg
+*.tmp
+*.translation
+
+# Legacy (старый TS-каркас)
+legacy/node_modules/
+
+# Local / OS
 *.local
 .DS_Store
 Thumbs.db
