@@ -1,0 +1,12 @@
+{
+  "id": "observant",
+  "name_key": "ui.perk.observant.name",
+  "description_key": "ui.perk.observant.description",
+  "cost": 1,
+  "negative": false,
+  "effects": {
+    "check_modifiers": {
+      "perception": 2
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "unlucky",
+  "name_key": "ui.perk.unlucky.name",
+  "description_key": "ui.perk.unlucky.description",
+  "cost": -1,
+  "negative": true,
+  "effects": {
+    "roll_modifier": -1,
+    "crit_fail_max": 2
+  }
+}

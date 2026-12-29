@@ -1,0 +1,13 @@
+{
+  "id": "weak",
+  "name_key": "ui.perk.weak.name",
+  "description_key": "ui.perk.weak.description",
+  "cost": -1,
+  "negative": true,
+  "effects": {
+    "check_modifiers": {
+      "strength": -2
+    },
+    "melee_damage": -1
+  }
+}

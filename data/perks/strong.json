@@ -1,0 +1,13 @@
+{
+  "id": "strong",
+  "name_key": "ui.perk.strong.name",
+  "description_key": "ui.perk.strong.description",
+  "cost": 1,
+  "negative": false,
+  "effects": {
+    "check_modifiers": {
+      "strength": 2
+    },
+    "melee_damage": 1
+  }
+}

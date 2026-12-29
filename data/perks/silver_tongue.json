@@ -1,0 +1,12 @@
+{
+  "id": "silver_tongue",
+  "name_key": "ui.perk.silver_tongue.name",
+  "description_key": "ui.perk.silver_tongue.description",
+  "cost": 1,
+  "negative": false,
+  "effects": {
+    "check_modifiers": {
+      "persuasion": 2
+    }
+  }
+}

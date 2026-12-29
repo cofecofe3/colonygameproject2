@@ -1,0 +1,45 @@
+{
+  "preset_admin": {
+    "name_key": "ui.preset.preset_admin.name",
+    "skills": {
+      "persuasion": 3,
+      "perception": 2,
+      "firearms": 1
+    },
+    "equipment": {
+      "wpn_pistol": 1,
+      "item_medkit": 2,
+      "item_grenade": 1
+    },
+    "perk_points": 2
+  },
+  "preset_mechanic": {
+    "name_key": "ui.preset.preset_mechanic.name",
+    "skills": {
+      "mechanics": 3,
+      "firearms": 2,
+      "explosives": 1
+    },
+    "equipment": {
+      "wpn_carbine": 1,
+      "item_tools": 1,
+      "item_grenade": 1,
+      "item_medkit": 1
+    },
+    "perk_points": 1
+  },
+  "preset_soldier": {
+    "name_key": "ui.preset.preset_soldier.name",
+    "skills": {
+      "firearms": 3,
+      "melee": 2,
+      "throwing": 2
+    },
+    "equipment": {
+      "wpn_carbine": 1,
+      "item_grenade": 2,
+      "item_medkit": 1
+    },
+    "perk_points": 0
+  }
+}

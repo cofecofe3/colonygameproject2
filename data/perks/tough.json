@@ -1,0 +1,10 @@
+{
+  "id": "tough",
+  "name_key": "ui.perk.tough.name",
+  "description_key": "ui.perk.tough.description",
+  "cost": 1,
+  "negative": false,
+  "effects": {
+    "max_hp": 3
+  }
+}

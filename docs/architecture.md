@@ -63,14 +63,14 @@ SkillCheck.resolve(die, primary_value, secondary_value = 0, difficulty = 10,
 - Натуральная 20 — всегда крит. успех. Крит. провал — при `die <= crit_fail_max` (1 обычно, 0 у `lucky`, 2 у `unlucky`). При `crit_fail_max = 0` натуральная 1 разрешается по сумме.
 - `combined_value(p, s) = p + floor(s / 2)`.
 
-**Персонаж (T-003).** `scripts/core/character_rules.gd` — чистые функции:
+**Персонаж (T-003).** `scripts/core/character_rules.gd` (`class_name CharacterRules`) — чистые функции без файлового ввода; данные пресетов/перков передаются параметрами:
 
-- `ATTRIBUTES = ["intellect", "agility", "strength", "charisma", "luck"]`, `SKILLS = [firearms, melee, throwing, explosives, mechanics, stealth, persuasion, perception]`.
-- Валидация распределения характеристик: база 2, пул 8, диапазон 1–6, сумма 18.
-- Пресеты (`data/characters/presets.json`) и перки (`data/perks/*.json`) загружаются в `CharacterRules`/`ContentDB`; эффекты и цены — данные, суммы — код.
-- `validate_build(build) -> Array[String]` (пул перков: цена, негативные перки ≤ 1, взаимоисключения `lucky`/`unlucky`, `strong`/`weak`).
-- `build_check_profile(actor, primary, secondary) -> { modifier, crit_fail_max }`: складывает `lucky`/`unlucky`, `observant`/`silver_tongue`, `strong`/`weak` и ситуативные модификаторы.
-- `Game.check(actor, primary, difficulty, secondary = &"", extra_modifier = 0)` (T-003 заменит текущую сигнатуру `check_skill(skills, ...)`): берёт бросок из `Game.rng`, значения навыков/характеристик актора, профиль перков и вызывает `SkillCheck.resolve`. Единственная точка входа для диалогов, боя и исследования; в результате дополнительно есть `primary`, `secondary`.
+- Константы: `ATTRIBUTES = ["intellect", "agility", "strength", "charisma", "luck"]`, `SKILLS = [firearms, melee, throwing, explosives, mechanics, stealth, persuasion, perception]`, `PRESET_IDS`, `PERK_IDS`, `ATTRIBUTE_BASE = 2`, `ATTRIBUTE_POOL = 8`, `ATTRIBUTE_MIN = 1`, `ATTRIBUTE_MAX = 6`, `ATTRIBUTE_TOTAL = 18`.
+- `starting_attributes() -> Dictionary` (2 во всех); `validate_attributes(attributes) -> Array[String]` — все 5 характеристик, целые 1–6, сумма 18, без лишних ключей. Коды ошибок: `attribute_missing:<id>`, `attribute_type:<id>`, `attribute_range:<id>`, `attribute_total:<n>`, `attribute_unknown:<id>`.
+- `validate_build(build, presets, perks) -> Array[String]`: `build = { preset, perks }`; пресет существует, `perks` — массив; пул очков из `presets[preset].perk_points`; цены и `negative` из `perks[id]` (отрицательная цена даёт очко); сумма цен ≤ пула (неиспользованные очки сгорают); ≤1 негативного перка; дубликаты/неизвестные перки запрещены; пары `lucky`/`unlucky`, `strong`/`weak` взаимоисключающие. Коды: `preset_unknown:<id>`, `perks_missing`, `perk_unknown:<id>`, `perk_duplicate:<id>`, `perk_negative_limit`, `perk_exclusive:<a>/<b>`, `perk_points_exceeded:<spent>/<budget>`.
+- `build_check_profile(actor, primary, secondary = &"", extra_modifier = 0, perk_defs = {}) -> { modifier, crit_fail_max }`: складывает `roll_modifier` (`lucky` +1, `unlucky` −1), `crit_fail_max` (`lucky` 0, `unlucky` 2), `check_modifiers` по показателю (если совпал основной или вторичный; один раз) и `extra_modifier`. `max_hp(base, actor, perk_defs)` (`tough` +3) и `melee_damage(base, actor, perk_defs)` (`strong` +1, `weak` −1, минимум 1). `actor_value(actor, key)` ищет показатель в `skills`, затем в `attributes`; неизвестный — 0.
+- Данные: `data/characters/presets.json` (`preset_*` → `{ name_key, skills, equipment, perk_points }`), `data/perks/<id>.json` (`{ id, name_key, description_key, cost, negative, effects }`). Тексты для игрока — только ключи; эффекты и цены — данные, суммы и правила — код.
+- `Game.check(actor, primary, difficulty, secondary = &"", extra_modifier = 0)`: `actor = { attributes, skills, perks }` (недостающие части пусты), бросок из `Game.rng`, значения через `CharacterRules.actor_value`, профиль перков (Game лениво читает `res://data/perks/<id>.json`), вызов `SkillCheck.resolve`. Результат — поля `resolve` + `primary`, `secondary`. Единственная точка входа для диалогов, боя и исследования. `Game.check_skill(skills, ...)` — совместимая обёртка над `Game.check({"skills": skills}, ...)`.
 
 ## Детерминизм и RNG
 
