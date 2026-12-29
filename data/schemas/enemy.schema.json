@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meridian7.local/schemas/enemy.schema.json",
+  "title": "EnemyDefinition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "description",
+    "faction",
+    "stats",
+    "weaponId",
+    "loot",
+    "xp",
+    "tags"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^enemy_[a-z0-9_]+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+    "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+    "faction": {
+      "enum": ["directorate", "artel", "choir", "outcasts", "fauna", "machine"]
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxHp", "armor", "accuracyModifier", "evasion", "initiative", "ap"],
+      "properties": {
+        "maxHp": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "armor": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "accuracyModifier": { "type": "integer", "minimum": -50, "maximum": 50 },
+        "evasion": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "initiative": { "type": "integer", "minimum": -10, "maximum": 40 },
+        "ap": { "type": "integer", "minimum": 1, "maximum": 10 }
+      }
+    },
+    "weaponId": { "type": "string", "pattern": "^wpn_[a-z0-9_]+$" },
+    "loot": {
+      "type": "array",
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "chance", "min", "max"],
+        "properties": {
+          "itemId": { "type": "string", "pattern": "^item_[a-z0-9_]+$" },
+          "chance": { "type": "number", "minimum": 0, "maximum": 1 },
+          "min": { "type": "integer", "minimum": 1, "maximum": 20 },
+          "max": { "type": "integer", "minimum": 1, "maximum": 20 }
+        }
+      }
+    },
+    "xp": { "type": "integer", "minimum": 0, "maximum": 1000 },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 10,
+      "items": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+    }
+  }
+}

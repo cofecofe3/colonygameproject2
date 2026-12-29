@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meridian7.local/schemas/weapon.schema.json",
+  "title": "WeaponDefinition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "description",
+    "category",
+    "damage",
+    "accuracy",
+    "apCost",
+    "range",
+    "armorPenetration",
+    "magazineSize",
+    "ammoId",
+    "weight",
+    "value",
+    "tags"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^wpn_[a-z0-9_]+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+    "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+    "category": { "enum": ["melee", "ranged"] },
+    "damage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max", "type"],
+      "properties": {
+        "min": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "max": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "type": { "enum": ["kinetic", "energy"] }
+      }
+    },
+    "accuracy": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "apCost": { "type": "integer", "minimum": 1, "maximum": 4 },
+    "range": { "type": "integer", "minimum": 1, "maximum": 12 },
+    "armorPenetration": { "type": "integer", "minimum": 0, "maximum": 10 },
+    "magazineSize": { "type": "integer", "minimum": 0, "maximum": 20 },
+    "ammoId": { "type": ["string", "null"], "pattern": "^item_[a-z0-9_]+$" },
+    "weight": { "type": "number", "minimum": 0, "maximum": 100 },
+    "value": { "type": "integer", "minimum": 0, "maximum": 100000 },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 10,
+      "items": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "category": { "const": "ranged" } },
+        "required": ["category"]
+      },
+      "then": {
+        "required": ["ammoId"],
+        "properties": {
+          "magazineSize": { "minimum": 1 },
+          "ammoId": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "category": { "const": "melee" } },
+        "required": ["category"]
+      },
+      "then": {
+        "properties": {
+          "magazineSize": { "const": 0 },
+          "ammoId": { "type": "null" }
+        }
+      }
+    }
+  ]
+}

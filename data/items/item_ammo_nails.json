@@ -1,0 +1,12 @@
+{
+  "id": "item_ammo_nails",
+  "name": "Гвозди строительные",
+  "description": "Россыпь строительных гвоздей. Один гвоздь — один выстрел из обреза «Гвоздь».",
+  "category": "ammo",
+  "weight": 0.02,
+  "value": 1,
+  "stackable": true,
+  "maxStack": 50,
+  "use": null,
+  "tags": ["ammo", "improvised"]
+}

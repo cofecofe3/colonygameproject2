@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meridian7.local/schemas/item.schema.json",
+  "title": "ItemDefinition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "description",
+    "category",
+    "weight",
+    "value",
+    "stackable",
+    "maxStack",
+    "use",
+    "tags"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^item_[a-z0-9_]+$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+    "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+    "category": {
+      "enum": ["ammo", "consumable", "medical", "tool", "material", "quest", "gear"]
+    },
+    "weight": { "type": "number", "minimum": 0, "maximum": 100 },
+    "value": { "type": "integer", "minimum": 0, "maximum": 100000 },
+    "stackable": { "type": "boolean" },
+    "maxStack": { "type": "integer", "minimum": 1, "maximum": 99 },
+    "use": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["apCost", "effects"],
+          "properties": {
+            "apCost": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "effects": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type", "amount"],
+                    "properties": {
+                      "type": { "const": "heal" },
+                      "amount": { "type": "integer", "minimum": 1, "maximum": 100 }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type", "amount"],
+                    "properties": {
+                      "type": { "const": "restore_heat" },
+                      "amount": { "type": "integer", "minimum": 1, "maximum": 100 }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "armor": { "type": "integer", "minimum": 0, "maximum": 10 },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 10,
+      "items": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "category": { "const": "gear" } },
+        "required": ["category"]
+      },
+      "then": {
+        "required": ["armor"],
+        "properties": {
+          "armor": { "type": "integer", "minimum": 0, "maximum": 10 },
+          "use": { "type": "null" }
+        }
+      },
+      "else": {
+        "not": { "required": ["armor"] }
+      }
+    },
+    {
+      "if": {
+        "properties": { "stackable": { "const": false } },
+        "required": ["stackable"]
+      },
+      "then": {
+        "properties": { "maxStack": { "const": 1 } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "stackable": { "const": true } },
+        "required": ["stackable"]
+      },
+      "then": {
+        "properties": { "maxStack": { "minimum": 2 } }
+      }
+    }
+  ]
+}

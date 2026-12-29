@@ -1,0 +1,20 @@
+{
+  "id": "enemy_scavenger",
+  "name": "Падальщик",
+  "description": "Отщепенец без фракции и без лишних вопросов. Собирает всё, что плохо лежит, и стреляет первым, если чувствует добычу.",
+  "faction": "outcasts",
+  "stats": {
+    "maxHp": 18,
+    "armor": 0,
+    "accuracyModifier": -5,
+    "evasion": 4,
+    "initiative": 8,
+    "ap": 4
+  },
+  "weaponId": "wpn_nail_sawedoff",
+  "loot": [
+    { "itemId": "item_ammo_nails", "chance": 0.8, "min": 2, "max": 6 }
+  ],
+  "xp": 25,
+  "tags": ["human", "outcast", "ranged"]
+}

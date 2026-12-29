@@ -1,0 +1,16 @@
+{
+  "id": "wpn_nail_sawedoff",
+  "name": "Обрез «Гвоздь»",
+  "description": "Короткий ствол, стянутый стальными хомутами, и ложе из трубного пластика. Бьёт неточно, но в тесном коридоре другого и не надо.",
+  "category": "ranged",
+  "damage": { "min": 4, "max": 7, "type": "kinetic" },
+  "accuracy": 65,
+  "apCost": 2,
+  "range": 5,
+  "armorPenetration": 0,
+  "magazineSize": 2,
+  "ammoId": "item_ammo_nails",
+  "weight": 1.6,
+  "value": 28,
+  "tags": ["ranged", "improvised", "kinetic"]
+}
