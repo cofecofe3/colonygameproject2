@@ -127,6 +127,55 @@ func get_unit_markers() -> Array[Node2D]:
 	return _unit_markers.duplicate()
 
 
+## Клетки препятствий доски (для CombatState; cover задаёт боевой слой).
+func get_obstacle_cells() -> Array[Vector2i]:
+	_ensure_initialized()
+	var cells: Array[Vector2i] = []
+	for cell in OBJECT_CELLS:
+		if GridCore.in_bounds(cell):
+			cells.append(cell)
+	return cells
+
+
+## Заменить плейсхолдер-юниты маркерами из состояния боя (T-008).
+## Ожидает элементы { id, team, cell, hp }; мёртвые и некорректные пропускаются.
+func set_units(units: Array, active_unit_id: String = "") -> void:
+	_ensure_initialized()
+	if _entities == null:
+		return
+	_clear_unit_markers()
+	for unit_value in units:
+		if not (unit_value is Dictionary):
+			continue
+		var unit: Dictionary = unit_value
+		if int(unit.get("hp", 1)) <= 0:
+			continue
+		var cell_value: Variant = unit.get("cell", null)
+		if not (cell_value is Vector2i) or not GridCore.in_bounds(cell_value):
+			continue
+		var unit_id: String = String(unit.get("id", ""))
+		var team: String = String(unit.get("team", ""))
+		var color: Color = UNIT_COLORS[0] if team == "player" else UNIT_COLORS[2]
+		var marker_name: String = "Unit_%s" % unit_id if not unit_id.is_empty() else "Unit"
+		var marker: Node2D = _create_unit_marker(marker_name, cell_value, color)
+		marker.set_meta("id", unit_id)
+		marker.set_meta("team", team)
+		marker.set_meta("active", unit_id == active_unit_id)
+		if unit_id == active_unit_id:
+			marker.scale = Vector2(1.18, 1.18)
+		_entities.add_child(marker)
+		_unit_markers.append(marker)
+
+
+func _clear_unit_markers() -> void:
+	for marker in _unit_markers:
+		if is_instance_valid(marker):
+			if marker.get_parent() != null:
+				marker.get_parent().remove_child(marker)
+			marker.free()
+	_unit_markers.clear()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible or (is_inside_tree() and not is_visible_in_tree()):
 		return
@@ -236,22 +285,34 @@ func _spawn_placeholder_units() -> void:
 		var cell: Vector2i = UNIT_CELLS[index]
 		if not GridCore.in_bounds(cell):
 			continue
-		var marker := Node2D.new()
-		marker.name = "UnitMarker_%d" % (index + 1)
-		marker.position = GridCore.cell_to_local(cell)
-		marker.set_meta("cell", cell)
-		var shadow := Polygon2D.new()
-		shadow.polygon = PackedVector2Array([
-			Vector2(-10, 0), Vector2(0, -5), Vector2(10, 0), Vector2(0, 5),
-		])
-		shadow.color = Color(0, 0, 0, 0.35)
-		marker.add_child(shadow)
-		var body := Polygon2D.new()
-		body.polygon = PackedVector2Array([
-			Vector2(-7, 0), Vector2(-6, -11), Vector2(-3, -19),
-			Vector2(3, -19), Vector2(6, -11), Vector2(7, 0), Vector2(0, 4),
-		])
-		body.color = UNIT_COLORS[index % UNIT_COLORS.size()]
-		marker.add_child(body)
+		var marker: Node2D = _create_unit_marker(
+			"UnitMarker_%d" % (index + 1),
+			cell,
+			UNIT_COLORS[index % UNIT_COLORS.size()]
+		)
+		marker.set_meta("id", "placeholder_%d" % (index + 1))
+		marker.set_meta("team", "player" if index == 0 else "enemy")
+		marker.set_meta("active", index == 0)
 		_entities.add_child(marker)
 		_unit_markers.append(marker)
+
+
+func _create_unit_marker(marker_name: String, cell: Vector2i, color: Color) -> Node2D:
+	var marker := Node2D.new()
+	marker.name = marker_name
+	marker.position = GridCore.cell_to_local(cell)
+	marker.set_meta("cell", cell)
+	var shadow := Polygon2D.new()
+	shadow.polygon = PackedVector2Array([
+		Vector2(-10, 0), Vector2(0, -5), Vector2(10, 0), Vector2(0, 5),
+	])
+	shadow.color = Color(0, 0, 0, 0.35)
+	marker.add_child(shadow)
+	var body := Polygon2D.new()
+	body.polygon = PackedVector2Array([
+		Vector2(-7, 0), Vector2(-6, -11), Vector2(-3, -19),
+		Vector2(3, -19), Vector2(6, -11), Vector2(7, 0), Vector2(0, 4),
+	])
+	body.color = color
+	marker.add_child(body)
+	return marker

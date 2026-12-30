@@ -129,6 +129,48 @@ func test_board_click_and_hover_return_cells_and_update_highlight() -> void:
 	free_board(board)
 
 
+func test_board_obstacle_cells_and_set_units_replace_placeholders() -> void:
+	var board: Node2D = _spawn_board()
+	var entities: Node2D = board.get_node("Entities") as Node2D
+	var objects: TileMapLayer = entities.get_node("Objects") as TileMapLayer
+	var obstacle_cells: Array = board.call("get_obstacle_cells")
+	eq(obstacle_cells.size(), objects.get_used_cells().size(), "клетки препятствий совпадают со слоем Objects")
+	for cell in obstacle_cells:
+		expect(objects.get_cell_source_id(cell) != -1, "препятствие есть на слое объектов: %s" % str(cell))
+
+	board.call("set_units", [
+		{"id": "player", "team": "player", "cell": Vector2i(4, 5), "hp": 14},
+		{"id": "enemy_1", "team": "enemy", "cell": Vector2i(7, 5), "hp": 6},
+		{"id": "enemy_dead", "team": "enemy", "cell": Vector2i(8, 8), "hp": 0},
+		{"id": "enemy_bad", "team": "enemy", "cell": GridCore.INVALID_CELL, "hp": 6},
+	], "player")
+	var markers: Array = board.call("get_unit_markers")
+	eq(markers.size(), 2, "плейсхолдеры заменены живыми юнитами в границах")
+	for marker_value in markers:
+		var marker: Node2D = marker_value as Node2D
+		eq(marker.get_parent(), entities, "маркер юнита под Y-sort Entities")
+		var cell: Vector2i = marker.get_meta("cell", GridCore.INVALID_CELL)
+		eq(marker.position, board.call("cell_center", cell), "маркер стоит в центре клетки %s" % str(cell))
+		expect(marker.name.begins_with("Unit_"), "маркер назван по юниту")
+	var player_marker: Node2D = null
+	var enemy_marker: Node2D = null
+	for marker_value in markers:
+		var marker: Node2D = marker_value as Node2D
+		if String(marker.get_meta("id", "")) == "player":
+			player_marker = marker
+		elif String(marker.get_meta("id", "")) == "enemy_1":
+			enemy_marker = marker
+	expect(player_marker != null and bool(player_marker.get_meta("active", false)), "активный юнит помечен")
+	expect(enemy_marker != null and not bool(enemy_marker.get_meta("active", true)), "неактивный юнит не помечен")
+	board.call("set_units", [
+		{"id": "player", "team": "player", "cell": Vector2i(6, 5), "hp": 14},
+	], "player")
+	markers = board.call("get_unit_markers")
+	eq(markers.size(), 1, "повторный set_units заменяет маркеры, а не добавляет")
+	eq((markers[0] as Node2D).get_meta("cell", GridCore.INVALID_CELL), Vector2i(6, 5), "маркер обновлённой клетки")
+	free_board(board)
+
+
 func free_board(board: Node2D) -> void:
 	if is_instance_valid(board):
 		board.free()

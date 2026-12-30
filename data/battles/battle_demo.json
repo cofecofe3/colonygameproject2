@@ -1,0 +1,8 @@
+{
+  "player_base_hp": 14,
+  "player_cell": [4, 5],
+  "enemies": [
+    {"id": "enemy_1", "cell": [7, 5], "max_hp": 6},
+    {"id": "enemy_2", "cell": [3, 8], "max_hp": 8}
+  ]
+}
