@@ -1,0 +1,24 @@
+{
+  "rewards": {
+    "skill_success": {
+      "flag": "dlg_check_demo_log_read",
+      "xp": 10,
+      "attitude": {
+        "pastva": 1
+      }
+    },
+    "skill_failure": {
+      "flag": "dlg_check_demo_skill_failed"
+    },
+    "skill_critical_failure": {
+      "flag": "dlg_check_demo_skill_critical_failure"
+    },
+    "attr_success": {
+      "flag": "dlg_check_demo_rumor_known",
+      "xp": 5
+    },
+    "attr_failure": {
+      "flag": "dlg_check_demo_attr_failed"
+    }
+  }
+}

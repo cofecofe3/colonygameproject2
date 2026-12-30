@@ -1,0 +1,24 @@
+char_watcher: {Loc.t("dlg.check_demo.watcher.intro")}
+char_player: {Loc.t("dlg.check_demo.player.reply")}
+char_watcher: {Loc.t("dlg.check_demo.watcher.lock")}
+- {DialogBridge.check_choice("dlg.check_demo.choice.mechanics", "mechanics", 12)}
+	do DialogBridge.check("mechanics", 12)
+	if DialogBridge.last_success:
+		char_player: {Loc.t("dlg.check_demo.skill.success")}
+		do Game.apply_reward("dlg_check_demo", "skill_success")
+	else:
+		char_watcher: {Loc.t("dlg.check_demo.skill.failure")}
+		if DialogBridge.last_outcome == "critical_failure":
+			char_watcher: {Loc.t("dlg.check_demo.skill.critical_failure")}
+			do Game.apply_reward("dlg_check_demo", "skill_critical_failure")
+		do Game.apply_reward("dlg_check_demo", "skill_failure")
+char_watcher: {Loc.t("dlg.check_demo.watcher.after_skill")}
+- {DialogBridge.check_choice("dlg.check_demo.choice.charisma", "charisma", 12)}
+	do DialogBridge.check("charisma", 12)
+	if DialogBridge.last_success:
+		char_watcher: {Loc.t("dlg.check_demo.attr.success")}
+		do Game.apply_reward("dlg_check_demo", "attr_success")
+	else:
+		char_watcher: {Loc.t("dlg.check_demo.attr.failure")}
+		do Game.apply_reward("dlg_check_demo", "attr_failure")
+char_watcher: {Loc.t("dlg.check_demo.watcher.outro")}

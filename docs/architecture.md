@@ -6,7 +6,7 @@
 
 - **Godot 4.8** (проверено на 4.8.stable), рендер GL Compatibility, окно 1280×720.
 - **GDScript**, статическая типизация; без C# и тяжёлых фреймворков.
-- **Dialogic 2** — единственный обязательный плагин; версия фиксируется при подключении (T-005), файлы кладутся в `addons/dialogic/`. Таймлайны — в `res://dialogs/`.
+- **Dialogic 2** — единственный обязательный плагин; зафиксирована версия **2.0-alpha-20** (MIT, файлы в `addons/dialogic/`, лицензия `addons/dialogic/LICENSE`; проверено на Godot 4.8). Таймлайны — в `res://dialogs/`.
 - **Локализация:** встроенный `TranslationServer` Godot + тонкий `Loc` (T-004); исходный язык `ru`, другие языки в срез не входят.
 - **Боевой слой — свой компактный.** Популярные шаблоны не импортируются целиком (Pop Tactics платный, `godot-tactical-rpg` — 3D); идеи берутся, код пишется под наши правила.
 - **TileMapLayer** (изометрия, тайл 32×16) + Y-sort; путь — `AStarGrid2D` в изометрическом режиме.
@@ -18,14 +18,15 @@
 project.godot
 scenes/                 main.tscn; позже character_creation/, world/, combat/, ui/
 scripts/
-  core/                 чистые правила: skill_check.gd, character_rules.gd, combat_rules.gd, loc_core.gd…
-  autoload/             game.gd (RNG, состояние, Game.check), loc.gd (Loc.t)
+  core/                 чистые правила: skill_check.gd, character_rules.gd, dialogue_rules.gd, combat_rules.gd, loc_core.gd…
+  autoload/             game.gd (RNG, состояние забега, Game.check, награды), loc.gd (Loc.t), dialog_bridge.gd (мост Dialogic)
   combat/               узлы боя: доска, юниты, контроллер хода
   world/                исследование, карты, триггеры
   ui/                   HUD, создание персонажа, меню (без формул)
-dialogs/                таймлайны Dialogic (.dtl) + README
-loc/                    файлы локализации: ru (исходник), позже другие языки
-data/                   JSON: персонажи/пресеты, перки, оружие, враги, предметы, бои, сцены
+dialogs/                таймлайны (.dtl), персонажи (.dch), награды сцен (.json) + README
+loc/                    файлы локализации: ru.json (исходник)
+data/                   JSON: персонажи/пресеты, перки, позже оружие, враги, предметы, бои, сцены
+addons/dialogic/        Dialogic 2.0-alpha-20 (MIT, закреплённая версия)
 assets/                 графика/звук (плейсхолдеры с лицензией)
 tests/                  run_tests.gd, test_case.gd, test_*.gd, fixtures/
 docs/                   GDD.md, architecture.md, plan.md, prompts/
@@ -41,6 +42,7 @@ legacy/                 архив старого TypeScript-каркаса (н�
 | `scripts/core/*` | Чистые функции и данные, `preload`, переданный параметром `RandomNumberGenerator` | `Node`, `get_tree()`, UI, ввод, звук, файлы, `Game`, `randi()`, `randomize()`, `Time`/`Date` |
 | `scripts/autoload/game.gd` | Композиция: RNG, состояние забега, `Game.check`, сигналы | Формулы правил (делегирует в `core`) |
 | `scripts/autoload/loc.gd` | Обёртка над `TranslationServer`, форматирование аргументов | Хранение текстов в коде |
+| `scripts/autoload/dialog_bridge.gd` | Тонкий мост Dialogic → `Game.check`/`Game.apply_reward`, теги и тексты через `Loc` | Формулы проверок, прямое изменение состояния |
 | `scripts/combat/*`, `scripts/world/*` | Узлы сцены, ввод, анимации, вызовы `core`/`Game` | Дублирование формул урона/шансов/проверок |
 | `scripts/ui/*` | Отрисовка состояния, ввод, вызовы действий | Хранение правил, мутация состояния в обход контроллера |
 | `dialogs/*` | Таймлайны Dialogic, мост проверок/локализации | Своя формула проверки, захардкоженные тексты в обход ключей |
@@ -92,21 +94,25 @@ SkillCheck.resolve(die, primary_value, secondary_value = 0, difficulty = 10,
 
 ## Диалоги, проверки и награды (T-005, T-016)
 
-- Таймлайны — `res://dialogs/*.dtl`. Актуальная версия Dialogic 2 — **2.0-alpha-20** (тег `2.0-alpha-20`, MIT; требует Godot 4.5+, рекомендуется 4.6+; совместимость с 4.8 проверяется в T-005; альфа ломает собственные сохранения между версиями, поэтому версия фиксируется). Установка: ZIP релиза → папка `addons/` в корень проекта → включить плагин Dialogic в Project Settings → Plugins → перезапуск.
-- Синтаксис `.dtl`: реплики `Персонаж: текст`, варианты `- Текст | [if условие]`, условия `if ...:` с табами, вызов `do Autoload.method("arg")`, вставка результата метода автозагрузки в текст — `{Autoload.method()}`.
-- Встроенный перевод Dialogic (Settings → Translation) работает только с CSV и авто-генерируемыми id (`#id:N`, ключи вида `Text/1/text`), поэтому под наши ключи `dlg.*` он не подходит. Решение для T-005: тексты в таймлайнах — через `{Loc.t("dlg.key")}` (вызов метода автозагрузки `Loc` прямо в текстовом событии), логика/эффекты/проверки — через `do`/условия с `Game` и контроллером состояния; если вызов `{Loc.t(...)}` не заработает — сгенерировать CSV Dialogic из `loc/ru.*` и включить его перевод. Проверить в T-005 до написания сюжетных таймлайнов.
-- Тонкий мост Dialogic вызывает `Game.check(actor, primary, difficulty, secondary, extra_modifier)` и возвращает `{ success, outcome, total, die, difficulty }`; ветвление — по `success`/`outcome` (4 исхода), флагам и отношению паствы.
-- Вариант с проверкой всегда доступен игроку и показывает тег `[Показатель значение|сложность]` (например `[Механика 3|12]`, `[ХАР 4|12]`); провал ведёт в худшую ветку, а не в тупик.
-- Награды (предметы, информация/флаг, XP, отношение) выдаёт контроллер состояния по эффектам, указанным в сценах/данных, а не сам таймлайн напрямую.
-- Все реплики и варианты — через ключи локализации (см. ниже); тесты проверяют наличие ключей.
+- **Dialogic 2.0-alpha-20** (MIT) закреплён в `addons/dialogic/` (тег `2.0-alpha-20`; `plugin.cfg` → `2.0-Alpha-20 (Godot 4.5+)`; лицензия `addons/dialogic/LICENSE`); проверен на Godot 4.8. Автозагрузки: `Dialogic` (`addons/dialogic/Core/DialogicGameHandler.gd`) и `DialogBridge` (`scripts/autoload/dialog_bridge.gd`). Плагин включён в `[editor_plugins]`, добавлен input action `dialogic_default_action`, каталоги `dialogic/directories/{dch,dtl}_directory` указывают на `res://dialogs/`. В срезе используется fallback-стиль Dialogic (VN), кастомных layout/style пока нет. Из `addons/dialogic/Example Assets/` удалены примеры с несовместимыми лицензиями (Roboto — Apache-2.0, звуки Tim Krief — CC BY-SA 4.0, портреты/фоны), а в `vn_choice_layer.gd/.tscn` и `vn_textbox_layer.gd` отключены ссылки на удалённые звуки; оставлен только `next-indicator/next-indicator.png` в составе Dialogic (MIT).
+- **Синтаксис `.dtl` (проверено):** реплики `char_id: {Loc.t("dlg.key")}` (персонаж — `dialogs/characters/<id>.dch` с `display_name = "{Loc.t(\"dlg.character.<id>\")}"`), варианты `- {DialogBridge.check_choice("dlg.key", "mechanics", 12)}`, вызов `do DialogBridge.check("mechanics", 12)`, вызов награды `do Game.apply_reward("dlg_check_demo", "skill_success")`, условия `if DialogBridge.last_success:` / `if DialogBridge.last_outcome == "critical_failure":` (последнее реально используется в демо) с отступами табами. Вставка `{Autoload.method()}` вычисляется Dialogic через `Expression` с доступом к автозагрузкам. Встроенный CSV-перевод Dialogic (авто-генерируемые id `#id:N`) не используется: все тексты идут через `Loc.t` и ключи `dlg.*` в `loc/ru.json`.
+- **`DialogBridge`** (автозагрузка, без собственных формул):
+  - `check(primary, difficulty, secondary = &"", extra_modifier = 0) -> Dictionary` берёт `Game.state.actor`, вызывает `Game.check(...)` (бросок из `Game.rng`, перки через `CharacterRules`) и возвращает `{ success, outcome, total, die, difficulty }`, где `outcome` — строка `critical_failure|failure|success|critical_success`; дублирует результат в `last_result`, `last_success`, `last_outcome`, `last_total`, `last_die`, `last_difficulty`.
+  - `check_tag(primary, difficulty) -> String` — тег `[Показатель значение|сложность]` через ключ `check.tag` и ключи `ui.skill.<id>` (навык) / `ui.attribute.<id>.short` (характеристика: `ИНТ/ЛВК/СИЛ/ХАР/УДАЧ`); для неизвестного показателя — нейтральный `check.unknown` (`?`), значение — `CharacterRules.actor_value` из `Game.state.actor`.
+  - `check_choice(text_key, primary, difficulty) -> String` — `Loc.t(text_key, [check_tag(...)])` для текста варианта.
+  - `scene_path(scene_id) -> String` — `res://dialogs/<scene_id>.dtl` для валидного идентификатора, иначе `""`. `start_scene(scene_id) -> Node` — `reset()`, проверка id/файла, `Dialogic.timeline_exists`, предварительная загрузка и разбор через `Dialogic.preload_timeline(path)` (чтобы ошибка `.dtl` не оставила пустой layout), затем `Dialogic.start(timeline)`; возвращает узел layout или `null` (ошибка пишется в лог). `reset()` очищает поля `last_*`.
+- **`DialogueRules`** (`scripts/core/dialogue_rules.gd`, чистое ядро): `outcome_name(outcome)`, `check_result(result)`, `check_label_key(primary)`, `default_state()`, `apply_effects(state, effects) -> Dictionary` (копия состояния; поддерживает `flag`/`flags`, `item`/`items`, `xp` с клампом ≥0, `attitude` с прибавлением дельт; некорректные поля игнорируются), `reward_from_scene_data(data, reward_id)` (читает `{ "rewards": { id: {...} } }`, возвращает копию или `{}`).
+- **Состояние и награды:** `Game.state` — JSON-словарь `{ actor: { preset, attributes, skills, perks }, flags: {}, items: [], xp: 0, attitude: {} }`. `Game.start_run(seed)` сбрасывает RNG и состояние (сигнал `state_changed`), `Game.set_actor(actor)` записывает актора. `Game.apply_reward(scene_id, reward_id) -> bool` читает `res://dialogs/<scene_id>.json` (отсутствие или битый JSON — `push_warning` в лог и `false`), применяет эффекты через `DialogueRules.apply_effects`, обновляет `Game.state`, шлёт `state_changed` и `reward_granted(scene_id, reward_id)`; неизвестная награда, некорректный id, отсутствие/порча файла или награда, не изменившая состояние (например, повторный флаг) → `false` без сигналов. `Game.has_flag(flag)` и `Game.attitude(faction)` — для условий в таймлайнах. Таймлайн не меняет `Game.state` напрямую — только `Game.apply_reward` по id из данных сцены.
+- **Демо T-005:** `dialogs/dlg_check_demo.dtl` — дозорный у шкафа: выбор с `[Механика 3|12]` (навык, DC 12) и `[ХАР 4|12]` (характеристика, DC 12), у каждой проверки ветки success/failure, в провале навыка — ветка `if DialogBridge.last_outcome == "critical_failure":` (`skill_critical_failure`), награды из `dialogs/dlg_check_demo.json` (`flag`, `xp`, `attitude`). `scripts/main.gd` на временной стартовой сцене создаёт механика (`Game.start_run(DEFAULT_SEED)`, `Game.set_actor`; навыки читаются из `data/characters/presets.json`), запускает демо кнопкой, прячет кнопку по `Dialogic.timeline_started` и показывает XP/отношение паствы. Демо проходится вручную в Godot 1280×720; ветки success/failure/critical_failure проверены headless-прогонами с разными seed.
+- **Тексты и тесты:** все реплики, варианты и имена персонажей — ключи `dlg.*` в `loc/ru.json`; `tests/test_loc.gd` сканирует также `dialogs/**/*.{dtl,dch,json}` на ключи (`Loc.t`, `check_choice`) и отсутствие кириллицы. Мост и чистое ядро покрыты `tests/test_dialog_bridge.gd` и `tests/test_dialogue_rules.gd` (фиксированные seed, все 4 исхода, теги и неизвестный показатель, валидация id сцены, награды/повторная выдача без изменений, состояние, ошибки).
 
 ## Локализация (T-004)
 
 - Исходный язык `ru`; другие языки в срез не входят, но структура готова к ним: файл `loc/<locale>.json` — плоский словарь `{ "key": "text" }`, подключается без правки кода.
 - `scripts/autoload/loc.gd` (автозагрузка `Loc`): `Loc.t(key: StringName, args: Array = []) -> String`. При первом обращении лениво читает все `loc/*.json`, создаёт `Translation` для локали (имя файла), добавляет в `TranslationServer` и включает `ru`; перевод берётся из `TranslationServer.translate`, при отсутствии возвращается ключ; аргументы `%s/%d` подставляются только у найденного перевода. Проектная настройка `internationalization/locale/fallback="ru"`.
 - В коде, сценах и данных для игрока — только ключи (`ui.*`, `check.*`, `dlg.*`, `item.*`, `loc.*`); нельзя собирать фразы конкатенацией и зашивать русский текст в скрипты. Идентификаторы — на английском; поля данных `*_key` (например `name_key`, `description_key`) — ключи локализации.
-- `tests/test_loc.gd` проверяет: перевод/форматирование/фолбэк, наличие всех ключей из `Loc.t("...")` в коде и полей `*_key` в `data/*.json` в `loc/ru.json`, отсутствие кириллицы в строках скриптов/сцен/данных (комментарии не считаются), только локаль `ru` в `loc/`.
-- Dialogic-текст подключается к `Loc.t` (конкретный способ — в T-005); русские тексты-исходники допускаются только в `loc/ru.*` и тестовых фикстурах.
+- `tests/test_loc.gd` проверяет: перевод/форматирование/фолбэк, наличие всех ключей из `Loc.t("...")` и `check_choice("...")` в коде и диалогах, полей `*_key` в `data/*.json` в `loc/ru.json`, отсутствие кириллицы в строках скриптов/сцен/данных и в файлах диалогов `.dtl/.dch/.json` (комментарии в скриптах не считаются), только локаль `ru` в `loc/`.
+- Dialogic-текст подключается к `Loc.t` через `{Loc.t("dlg.key")}` в `.dtl`/`.dch`; русские тексты-исходники допускаются только в `loc/ru.json` и тестовых фикстурах.
 
 ## Сохранения (T-018)
 

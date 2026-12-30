@@ -6,7 +6,7 @@
 
 - **Godot 4.8** (проверено на 4.8.stable), GDScript, рендер GL Compatibility, 1280×720.
 - **TileMapLayer** в изометрическом режиме (тайл 32×16), **Y-sort** для глубины, `AStarGrid2D` для путей.
-- **Dialogic 2** (план: 2.0-alpha-20, MIT, требует Godot 4.5+; совместимость с 4.8 проверяется в T-005) — диалоги; таймлайны в `/dialogs`.
+- **Dialogic 2.0-alpha-20** (MIT; файлы в `addons/dialogic/`, лицензия в `addons/dialogic/LICENSE`; проверено на Godot 4.8) — диалоги; таймлайны в `/dialogs`. Несовместимые по лицензии примеры из `Example Assets` (шрифты Roboto — Apache-2.0, звуки — CC BY-SA 4.0 и др.) удалены, встроенные звуки/шрифты VN-слоя отключены; оставлен только `next-indicator.png` в составе Dialogic (MIT).
 - **Локализация:** исходный язык `ru`, все тексты игрока — по ключам; другие языки в срез не входят (каркас — T-004).
 - Свой компактный боевой слой; сторонние шаблоны целиком не импортируются (Pop Tactics платный, `godot-tactical-rpg` — 3D).
 - Тесты — собственный headless-раннер `tests/run_tests.gd`, без внешних зависимостей.
@@ -28,20 +28,30 @@ $env:GODOT_BIN = "C:\путь\к\Godot_v4.8-stable_win64.exe"
 # тесты ядра
 & $env:GODOT_BIN --headless --path . -s tests/run_tests.gd
 
-# запуск игры
+# запуск игры (в стартовой сцене — кнопка демо-диалога T-005)
 & $env:GODOT_BIN --path .
 ```
 
+## Демо-диалог T-005
+
+После запуска нажмите «Демо-диалог: дозорный у шкафа». Демо-персонаж — механик из пресета `preset_mechanic`; в диалоге две проверки через `DialogBridge` → `Game.check`:
+
+- навык `mechanics` (DC 12) — вариант `[Механика 3|12]`;
+- характеристика `charisma` (DC 12) — вариант `[ХАР 4|12]`.
+
+У каждой проверки есть ветки успеха и провала, а в провале проверки навыка — отдельная ветка для `critical_failure` (ветвление по `DialogBridge.last_outcome`); награды (`flag`/`xp`/`attitude`) выдаёт `Game.apply_reward` по данным `dialogs/dlg_check_demo.json`, а под стартовой сценой видны XP и отношение паствы. Все тексты диалога — ключи `dlg.*` из `loc/ru.json`.
+
 ## Статус
 
-Готов базовый каркас и синхронизированы новые требования (T-001, T-002):
+Готовы задачи T-001…T-005:
 
-- старый TypeScript/Vite/PixiJS-каркас перенесён в `legacy/` (Godot игнорирует папку благодаря `.gdignore`);
-- проект Godot 4.8 с временной стартовой сценой;
-- единая система проверок `SkillCheck` (поддержка порогов крит. провала для `lucky`/`unlucky`) + `Game.check_skill`; **10 тестов** зелёные;
-- обновлённые GDD, архитектура и план из 21 задачи: новый лор, характеристики/пресеты/перки, диалоговые проверки, толчок, локализация-задел.
+- Godot 4.8, временная стартовая сцена; старый TS-каркас в `legacy/` (`.gdignore`);
+- единая система проверок: `SkillCheck`, `CharacterRules` (5 характеристик, 8 навыков, 3 пресета, 7 перков), `Game.check`;
+- локализация `Loc` + `loc/ru.json`, исходный язык `ru`;
+- Dialogic 2.0-alpha-20 (`addons/dialogic/`), автозагрузки `Dialogic` и `DialogBridge`, мост проверок и наград (`scripts/autoload/dialog_bridge.gd`, `scripts/core/dialogue_rules.gd`), таймлайны и данные сцен в `dialogs/`;
+- **44 теста** зелёные (`tests/run_tests.gd`).
 
-Дальше по плану: **T-003** — персонаж, характеристики и перки (`CharacterRules`, пресеты, перки, `Game.check`), затем **T-004** — каркас локализации и **T-005** — Dialogic 2 и `/dialogs`.
+Дальше по плану: **T-006** — экран создания персонажа.
 
 ## Структура
 
@@ -49,12 +59,13 @@ $env:GODOT_BIN = "C:\путь\к\Godot_v4.8-stable_win64.exe"
 project.godot, icon.svg
 scenes/          main.tscn (позже character_creation/, world/, combat/, ui/)
 scripts/
-  core/          чистые правила: skill_check.gd (далее character_rules.gd, combat_rules.gd, loc_core.gd…)
-  autoload/      game.gd — RNG, проверки, состояние забега; loc.gd (T-004)
-dialogs/         таймлайны Dialogic (.dtl) + README
-loc/             файлы локализации (появится в T-004)
-data/            JSON-контент (появится по задачам)
-tests/           run_tests.gd, test_case.gd, test_skill_check.gd (10 тестов)
+  core/          чистые правила: skill_check.gd, character_rules.gd, dialogue_rules.gd, …
+  autoload/      game.gd (RNG, состояние забега, Game.check, награды); loc.gd; dialog_bridge.gd (мост Dialogic)
+dialogs/         таймлайны Dialogic (.dtl), персонажи (.dch), награды сцен (.json) + README
+loc/             файлы локализации (ru.json)
+data/            JSON-контент (пресеты, перки)
+addons/dialogic/ Dialogic 2.0-alpha-20 (MIT, закреплённая версия; примеры с иными лицензиями удалены)
+tests/           run_tests.gd, test_case.gd, test_*.gd (44 теста)
 docs/            GDD.md, architecture.md, plan.md, prompts/start-session.md
 legacy/          архив старого TS-проекта (не трогать)
 ```
@@ -64,7 +75,7 @@ legacy/          архив старого TS-проекта (не трогат�
 - [AGENTS.md](AGENTS.md) — контракт для разработчиков и ИИ-агентов: команды, слои, проверки, персонаж/перки, бой, диалоги, локализация, Definition of Done.
 - [docs/GDD.md](docs/GDD.md) — сюжет и локации, персонаж (характеристики, пресеты, перки, XP), бой (AP, укрытия, LOS, толчок, гранаты, клины), единые проверки, диалоги и локализация.
 - [docs/architecture.md](docs/architecture.md) — слои, контракты ядра, RNG, Dialogic, локализация, сохранения, тесты.
-- [docs/plan.md](docs/plan.md) — очередь задач T-003…T-021.
+- [docs/plan.md](docs/plan.md) — план задач T-001…T-021.
 - [docs/backlog.md](docs/backlog.md) — бэклог идей и предложений по доработке (не ТЗ; берём только по согласованию).
 - [docs/prompts/start-session.md](docs/prompts/start-session.md) — шаблон стартового промпта для новой сессии.
 

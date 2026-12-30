@@ -126,8 +126,26 @@ func test_all_keys_used_in_code_and_data_exist_in_ru() -> void:
 	expect(used.has("ui.perk.silver_tongue.description"), "ключ перка найден в данных")
 	expect(used.size() >= 18, "собраны ключи из кода и данных (найдено %d)" % used.size())
 
+	var dialog_files: Array[String] = []
+	_collect_files("res://dialogs", ".dtl", dialog_files)
+	_collect_files("res://dialogs", ".dch", dialog_files)
+	expect(dialog_files.size() >= 2, "найдены таймлайн и персонажи Dialogic")
+	# В .dch строки экранированы (\"key\"), поэтому обратный слэш перед кавычкой допустим.
+	var loc_regex: RegEx = RegEx.new()
+	loc_regex.compile("Loc\\.t\\(\\s*&?\\\\?\"([^\"\\\\]+)")
+	var choice_regex: RegEx = RegEx.new()
+	choice_regex.compile("check_choice\\(\\s*\\\\?\"([^\"\\\\]+)")
+	for path in dialog_files:
+		var raw: String = FileAccess.get_file_as_string(path)
+		for match_result in loc_regex.search_all(raw):
+			used[match_result.get_string(1)] = true
+		for match_result in choice_regex.search_all(raw):
+			used[match_result.get_string(1)] = true
+	expect(used.has("dlg.check_demo.choice.mechanics"), "ключ варианта из таймлайна найден")
+	expect(used.has("dlg.character.watcher"), "ключ имени персонажа из .dch найден")
+
 	for key in used.keys():
-		expect(ru.has(key), "ключ %s из кода/данных есть в loc/ru.json" % key)
+		expect(ru.has(key), "ключ %s из кода/данных/диалогов есть в loc/ru.json" % key)
 
 
 func test_no_cyrillic_player_texts_outside_loc() -> void:
@@ -152,3 +170,12 @@ func test_no_cyrillic_player_texts_outside_loc() -> void:
 	for path in scene_files:
 		var raw: String = FileAccess.get_file_as_string(path)
 		expect(regex.search(raw) == null, "русский текст в сцене %s должен быть заменён ключом" % path)
+
+	var dialog_files: Array[String] = []
+	_collect_files("res://dialogs", ".dtl", dialog_files)
+	_collect_files("res://dialogs", ".dch", dialog_files)
+	_collect_files("res://dialogs", ".json", dialog_files)
+	expect(dialog_files.size() >= 3, "найдены файлы диалогов для проверки")
+	for path in dialog_files:
+		var raw: String = FileAccess.get_file_as_string(path)
+		expect(regex.search(raw) == null, "русский текст в файле диалогов %s должен быть заменён ключом" % path)
