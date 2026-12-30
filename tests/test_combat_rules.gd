@@ -1,6 +1,7 @@
 extends "res://tests/test_case.gd"
 
 const CombatCore := preload("res://scripts/core/combat_rules.gd")
+const GridCore := preload("res://scripts/core/grid_rules.gd")
 
 
 func _unit(unit_id: String, team: String, cell: Vector2i, hp: int = 10) -> Dictionary:
@@ -193,3 +194,213 @@ func test_victory_defeat_and_terminal_states_are_noop() -> void:
 	eq(only_player.get("status", ""), CombatCore.STATUS_VICTORY, "без врагов — победа")
 	var only_enemy: Dictionary = CombatCore.create_state([_unit("enemy_1", "enemy", Vector2i(5, 5), 6)])
 	eq(only_enemy.get("status", ""), CombatCore.STATUS_DEFEAT, "без игрока — поражение")
+
+
+func test_navigation_grid_is_isometric_astar_without_diagonals() -> void:
+	var state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(1, 1), 14),
+			_unit("enemy_1", "enemy", Vector2i(10, 10), 6),
+		],
+		[{"cell": Vector2i(4, 4), "cover": "half"}]
+	)
+	var grid: AStarGrid2D = CombatCore.navigation_grid(state, "player")
+	eq(grid.region, Rect2i(0, 0, GridCore.WIDTH, GridCore.HEIGHT), "регион AStarGrid2D = 12×12")
+	eq(
+		grid.cell_size,
+		Vector2(float(GridCore.TILE_WIDTH), float(GridCore.TILE_HEIGHT)),
+		"размер клетки 32×16"
+	)
+	eq(grid.cell_shape, AStarGrid2D.CELL_SHAPE_ISOMETRIC_DOWN, "изометрическая форма сетки")
+	eq(grid.diagonal_mode, AStarGrid2D.DIAGONAL_MODE_NEVER, "диагональные переходы запрещены")
+	eq(
+		grid.get_point_position(Vector2i(0, 0)),
+		GridCore.cell_to_local(Vector2i(0, 0)),
+		"точка клетки (0,0) совпадает с GridRules"
+	)
+	eq(
+		grid.get_point_position(Vector2i(5, 5)),
+		GridCore.cell_to_local(Vector2i(5, 5)),
+		"точка клетки (5,5) совпадает с GridRules"
+	)
+	eq(grid.is_point_solid(Vector2i(1, 1)), false, "своя клетка не блокирует сетку")
+	eq(grid.is_point_solid(Vector2i(10, 10)), true, "клетка живого врага непроходима")
+	eq(grid.is_point_solid(Vector2i(4, 4)), true, "клетка препятствия непроходима")
+
+	var diagonal_path: Array[Vector2i] = CombatCore.movement_path(state, "player", Vector2i(3, 3))
+	eq(diagonal_path.size(), 4, "диагональная цель требует 4 ортогональных шага")
+	eq(diagonal_path.back(), Vector2i(3, 3), "путь заканчивается в диагональной цели")
+	var previous := Vector2i(1, 1)
+	for step in diagonal_path:
+		eq(
+			absi(step.x - previous.x) + absi(step.y - previous.y),
+			1,
+			"шаг только ортогональный: %s → %s" % [str(previous), str(step)]
+		)
+		previous = step
+
+	var corner_state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(1, 1), 14),
+			_unit("enemy_1", "enemy", Vector2i(10, 10), 6),
+		],
+		[
+			{"cell": Vector2i(2, 1), "cover": "half"},
+			{"cell": Vector2i(1, 2), "cover": "half"},
+		]
+	)
+	var corner_grid: AStarGrid2D = CombatCore.navigation_grid(corner_state, "player")
+	eq(
+		corner_grid.get_id_path(Vector2i(1, 1), Vector2i(2, 2)).size(),
+		7,
+		"срез угла запрещён: обход двух препятствий — 6 ортогональных шагов"
+	)
+	eq(
+		CombatCore.movement_path(corner_state, "player", Vector2i(2, 2)),
+		[] as Array[Vector2i],
+		"обход в 6 шагов вне радиуса 4 — пути за ход нет"
+	)
+	var corner_reachable: Array[Vector2i] = CombatCore.reachable_cells(corner_state, "player")
+	expect(not corner_reachable.has(Vector2i(2, 2)), "диагональ сквозь угол не входит в достижимые")
+
+
+func test_line_of_sight_full_and_walls_block_half_and_none_do_not() -> void:
+	var state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(10, 10), 14),
+			_unit("enemy_1", "enemy", Vector2i(4, 7), 6),
+		],
+		[
+			{"cell": Vector2i(3, 2), "cover": "full"},
+			{"cell": Vector2i(6, 6), "cover": "half"},
+			{"cell": Vector2i(2, 8), "cover": "none"},
+			Vector2i(9, 3),
+		]
+	)
+	expect(not CombatCore.has_los(state, Vector2i(1, 2), Vector2i(5, 2)), "full между клетками блокирует LOS")
+	expect(not CombatCore.has_los(state, Vector2i(5, 2), Vector2i(1, 2)), "LOS симметрична")
+	expect(CombatCore.has_los(state, Vector2i(1, 1), Vector2i(5, 1)), "full в стороне от линии не блокирует")
+	expect(CombatCore.has_los(state, Vector2i(1, 2), Vector2i(2, 2)), "full за целью не мешает LOS")
+	expect(not CombatCore.has_los(state, Vector2i(8, 3), Vector2i(10, 3)), "стена (Vector2i → full) блокирует LOS")
+	expect(CombatCore.has_los(state, Vector2i(5, 6), Vector2i(7, 6)), "half не блокирует LOS")
+	expect(CombatCore.has_los(state, Vector2i(1, 8), Vector2i(3, 8)), "none-препятствие не блокирует LOS")
+	expect(CombatCore.has_los(state, Vector2i(2, 7), Vector2i(6, 7)), "юниты не блокируют LOS")
+	expect(CombatCore.has_los(state, Vector2i(4, 3), Vector2i(4, 3)), "клетка видит саму себя")
+	expect(not CombatCore.has_los(state, Vector2i(-1, 0), Vector2i(0, 0)), "вне сетки LOS нет (x)")
+	expect(not CombatCore.has_los(state, Vector2i(0, 12), Vector2i(0, 0)), "вне сетки LOS нет (y)")
+	expect(not CombatCore.has_los(state, Vector2i(2, 1), Vector2i(4, 3)), "full прямо на диагонали блокирует")
+	expect(
+		not CombatCore.has_los(state, Vector2i(2, 2), Vector2i(4, 4)),
+		"full на углу диагонали перекрывает линию (суперпокрытие)"
+	)
+
+
+func test_half_cover_bonus_is_bypassed_from_flank_and_rear() -> void:
+	var state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(3, 5), 14),
+			_unit("enemy_1", "enemy", Vector2i(6, 5), 6),
+		],
+		[{"cell": Vector2i(5, 5), "cover": "half"}]
+	)
+	var target := Vector2i(6, 5)
+	eq(CombatCore.cover_bonus(state, Vector2i(3, 5), target), 2, "half между атакующим и целью: +2")
+	eq(CombatCore.cover_bonus(state, Vector2i(3, 5), target), CombatCore.HALF_COVER_BONUS, "HALF_COVER_BONUS = 2")
+	eq(CombatCore.cover_bonus(state, Vector2i(4, 5), target), 2, "вплотную за укрытием бонус сохраняется")
+	eq(CombatCore.cover_bonus(state, Vector2i(6, 3), target), 0, "фланг с севера: укрытие не между — 0")
+	eq(CombatCore.cover_bonus(state, Vector2i(6, 7), target), 0, "фланг с юга: укрытие не между — 0")
+	eq(CombatCore.cover_bonus(state, Vector2i(8, 5), target), 0, "тыл: укрытие за целью — 0")
+	eq(CombatCore.cover_bonus(state, Vector2i(7, 3), target), 0, "диагональный фланг без укрытия на линии — 0")
+	expect(CombatCore.has_los(state, Vector2i(6, 3), target), "с фланга LOS сохраняется")
+	eq(CombatCore.cover_bonus(state, Vector2i(6, 4), target), 0, "вплотную к цели без клетки между — 0")
+	eq(CombatCore.cover_bonus(state, target, target), 0, "сам себе укрытие не даёт")
+	eq(CombatCore.cover_bonus(state, Vector2i(-1, 5), target), 0, "вне сетки — 0")
+
+	# Позиционный манёвр: 2 AP — и атакующий на фланге, бонус снят.
+	var flank_state: Dictionary = CombatCore.move_unit(state, "player", Vector2i(3, 3))
+	flank_state = CombatCore.move_unit(flank_state, "player", Vector2i(6, 3))
+	eq(CombatCore.get_unit(flank_state, "player").get("cell", GridCore.INVALID_CELL), Vector2i(6, 3), "игрок вышел на фланг")
+	eq(CombatCore.cover_bonus(flank_state, Vector2i(6, 3), target), 0, "после манёвра на фланг цель теряет +2")
+	expect(CombatCore.has_los(flank_state, Vector2i(6, 3), target), "LOS на фланге сохраняется")
+
+
+func test_cover_bonus_none_full_and_non_stacking() -> void:
+	var stacking_state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(1, 4), 14),
+			_unit("enemy_1", "enemy", Vector2i(6, 4), 6),
+		],
+		[
+			{"cell": Vector2i(2, 4), "cover": "half"},
+			{"cell": Vector2i(3, 4), "cover": "half"},
+		]
+	)
+	eq(
+		CombatCore.cover_bonus(stacking_state, Vector2i(1, 4), Vector2i(6, 4)),
+		2,
+		"несколько half-клеток не складываются: всё равно +2"
+	)
+	var mixed_state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(1, 8), 14),
+			_unit("enemy_1", "enemy", Vector2i(8, 8), 6),
+		],
+		[
+			{"cell": Vector2i(3, 8), "cover": "none"},
+			{"cell": Vector2i(6, 8), "cover": "full"},
+		]
+	)
+	expect(CombatCore.has_los(mixed_state, Vector2i(1, 8), Vector2i(4, 8)), "none-препятствие не блокирует LOS")
+	eq(CombatCore.cover_bonus(mixed_state, Vector2i(1, 8), Vector2i(4, 8)), 0, "none-препятствие не даёт бонуса")
+	expect(
+		not CombatCore.has_los(mixed_state, Vector2i(1, 8), Vector2i(8, 8)),
+		"full блокирует LOS на линии к цели за ним"
+	)
+	eq(CombatCore.cover_bonus(mixed_state, Vector2i(1, 8), Vector2i(8, 8)), 0, "при заблокированной LOS бонуса нет")
+	eq(CombatCore.cover_bonus(mixed_state, Vector2i(20, 8), Vector2i(8, 8)), 0, "атакующий вне сетки — 0")
+
+
+func test_astar_paths_detour_around_full_obstacles() -> void:
+	var state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(4, 5), 14),
+			_unit("enemy_1", "enemy", Vector2i(11, 0), 6),
+		],
+		[
+			{"cell": Vector2i(5, 5), "cover": "full"},
+			{"cell": Vector2i(5, 4), "cover": "full"},
+		]
+	)
+	var path: Array[Vector2i] = CombatCore.movement_path(state, "player", Vector2i(6, 5))
+	eq(
+		path,
+		[Vector2i(4, 6), Vector2i(5, 6), Vector2i(6, 6), Vector2i(6, 5)] as Array[Vector2i],
+		"AStarGrid2D обходит full-стену за 4 ортогональных шага"
+	)
+	var reachable: Array[Vector2i] = CombatCore.reachable_cells(state, "player")
+	expect(reachable.has(Vector2i(6, 5)), "цель за стеной достижима обходом")
+	expect(not reachable.has(Vector2i(5, 5)) and not reachable.has(Vector2i(5, 4)), "клетки стены не в достижимых")
+	var moved: Dictionary = CombatCore.move_unit(state, "player", Vector2i(6, 5))
+	eq(CombatCore.get_unit(moved, "player").get("cell", GridCore.INVALID_CELL), Vector2i(6, 5), "перемещение по обходному пути")
+	eq(CombatCore.get_unit(moved, "player").get("ap", 0), 1, "перемещение по обходу стоит 1 AP")
+
+	var wall_state: Dictionary = CombatCore.create_state(
+		[
+			_unit("player", "player", Vector2i(4, 5), 14),
+			_unit("enemy_1", "enemy", Vector2i(11, 0), 6),
+		],
+		[
+			{"cell": Vector2i(5, 4), "cover": "full"},
+			{"cell": Vector2i(5, 5), "cover": "full"},
+			{"cell": Vector2i(5, 6), "cover": "full"},
+		]
+	)
+	eq(CombatCore.can_move_to(wall_state, "player", Vector2i(6, 5)), false, "обход длинной стены — 6 шагов, вне радиуса 4")
+	eq(
+		CombatCore.movement_path(wall_state, "player", Vector2i(6, 5)),
+		[] as Array[Vector2i],
+		"путь за длинной стеной за ход недостижим"
+	)
+	var wall_reachable: Array[Vector2i] = CombatCore.reachable_cells(wall_state, "player")
+	expect(not wall_reachable.has(Vector2i(6, 5)), "клетка за длинной стеной не в достижимых")
+	expect(wall_reachable.has(Vector2i(4, 3)), "клетки вдоль стены достижимы")
