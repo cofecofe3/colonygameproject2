@@ -11,7 +11,7 @@ func _ready() -> void:
 
 	var title := Label.new()
 	title.name = "Title"
-	title.text = "МЕРИДИАН-7\n\nКаркас Godot готов.\nСледующий шаг — изометрическая сетка боя."
+	title.text = Loc.t(&"ui.main.title")
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
