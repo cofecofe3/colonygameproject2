@@ -116,6 +116,136 @@ static func validate_build(build: Dictionary, presets: Dictionary, perks: Dictio
 	return errors
 
 
+## Сколько очков характеристик осталось распределить (пул 8, сумма 18).
+static func attribute_points_left(attributes: Dictionary) -> int:
+	var total: int = 0
+	for attribute in ATTRIBUTES:
+		var value: Variant = attributes.get(attribute, null)
+		if typeof(value) == TYPE_INT:
+			total += int(value)
+	return ATTRIBUTE_TOTAL - total
+
+
+## Можно ли изменить характеристику на delta (+1/-1): диапазон 1–6 и лимит пула.
+static func can_adjust_attribute(attributes: Dictionary, attribute: String, delta: int) -> bool:
+	if delta != 1 and delta != -1:
+		return false
+	if not ATTRIBUTES.has(attribute) or not attributes.has(attribute):
+		return false
+	var value: Variant = attributes[attribute]
+	if typeof(value) != TYPE_INT:
+		return false
+	var next_value: int = int(value) + delta
+	if next_value < ATTRIBUTE_MIN or next_value > ATTRIBUTE_MAX:
+		return false
+	if delta > 0 and attribute_points_left(attributes) <= 0:
+		return false
+	return true
+
+
+## Новое распределение характеристик; при недопустимом шаге возвращает копию без изменений.
+static func adjust_attribute(attributes: Dictionary, attribute: String, delta: int) -> Dictionary:
+	var next: Dictionary = attributes.duplicate(true)
+	if not can_adjust_attribute(attributes, attribute, delta):
+		return next
+	next[attribute] = int(attributes[attribute]) + delta
+	return next
+
+
+## Сводка очков перков для UI: бюджет пресета, потрачено (цена из данных), остаток, негативные.
+static func perk_points_summary(build: Dictionary, presets: Dictionary, perks: Dictionary) -> Dictionary:
+	var preset_id: String = String(build.get("preset", ""))
+	var budget: int = 0
+	var preset: Variant = presets.get(preset_id, null)
+	if preset is Dictionary:
+		budget = int((preset as Dictionary).get("perk_points", 0))
+	var spent: int = 0
+	var negatives: int = 0
+	var perk_list: Variant = build.get("perks", [])
+	if perk_list is Array:
+		var seen: Dictionary = {}
+		for perk_id_value in perk_list:
+			var perk_id: String = String(perk_id_value)
+			if seen.has(perk_id) or not perks.has(perk_id) or not (perks[perk_id] is Dictionary):
+				continue
+			seen[perk_id] = true
+			var def: Dictionary = perks[perk_id]
+			var cost: int = int(def.get("cost", 0))
+			spent += cost
+			if bool(def.get("negative", cost < 0)):
+				negatives += 1
+	return {"budget": budget, "spent": spent, "left": budget - spent, "negatives": negatives}
+
+
+## Переключить перк в сборке. Невалидный результат (перебор, второй негативный,
+## несовместимость) отклоняется — возвращается исходная сборка.
+static func toggle_perk(build: Dictionary, perk_id: String, presets: Dictionary, perks: Dictionary) -> Dictionary:
+	var selected: Array = []
+	var current: Variant = build.get("perks", [])
+	if current is Array:
+		selected = (current as Array).duplicate()
+	if selected.has(perk_id):
+		selected.erase(perk_id)
+	else:
+		if not perks.has(perk_id):
+			return build.duplicate(true)
+		selected.append(perk_id)
+	var next: Dictionary = build.duplicate(true)
+	next["perks"] = selected
+	if validate_build(next, presets, perks).is_empty():
+		return next
+	return build.duplicate(true)
+
+
+## Навыки пресета из данных (целые значения, только известные навыки).
+static func preset_skills(preset_id: String, presets: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	var preset: Variant = presets.get(preset_id, null)
+	if not (preset is Dictionary):
+		return result
+	var skills: Variant = (preset as Dictionary).get("skills", {})
+	if not (skills is Dictionary):
+		return result
+	for skill in SKILLS:
+		if (skills as Dictionary).has(skill):
+			result[skill] = int((skills as Dictionary)[skill])
+	return result
+
+
+## Актор для Game.set_actor: пресет, характеристики, навыки из presets.json, перки.
+static func make_actor(
+	preset_id: String,
+	attributes: Dictionary,
+	perk_list: Array,
+	presets: Dictionary
+) -> Dictionary:
+	return {
+		"preset": preset_id,
+		"attributes": attributes.duplicate(true),
+		"skills": preset_skills(preset_id, presets),
+		"perks": perk_list.duplicate(),
+	}
+
+
+## Строгая проверка актора перед Game.set_actor: характеристики, пресет/перки, навыки пресета.
+static func validate_actor(actor: Dictionary, presets: Dictionary, perks: Dictionary) -> Array[String]:
+	var errors: Array[String] = []
+	var attributes: Variant = actor.get("attributes", null)
+	if attributes is Dictionary:
+		errors.append_array(validate_attributes(attributes))
+	else:
+		errors.append("attributes_missing")
+	var preset_id: String = String(actor.get("preset", ""))
+	errors.append_array(validate_build({"preset": preset_id, "perks": actor.get("perks", null)}, presets, perks))
+	var skills: Variant = actor.get("skills", null)
+	if not (skills is Dictionary):
+		errors.append("skills_missing")
+	elif presets.has(preset_id) and presets[preset_id] is Dictionary:
+		if skills != preset_skills(preset_id, presets):
+			errors.append("skills_mismatch")
+	return errors
+
+
 ## Значение показателя актора: сначала навыки, затем характеристики; неизвестный — 0.
 static func actor_value(actor: Dictionary, key: StringName) -> int:
 	if key == &"":
