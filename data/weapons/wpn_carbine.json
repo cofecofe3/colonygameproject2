@@ -1,0 +1,7 @@
+{
+  "id": "wpn_carbine",
+  "name_key": "item.wpn_carbine.name",
+  "description_key": "item.wpn_carbine.description",
+  "damage": 4,
+  "range": 7
+}

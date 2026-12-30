@@ -1,15 +1,30 @@
 class_name CombatState
 extends RefCounted
-## Чистые правила боя T-008–T-009: очередь/AP/движение, LOS, укрытия и пути (AStarGrid2D).
-## Все функции возвращают новое состояние и не мутируют вход; RNG не используется.
+## Чистые правила боя T-008–T-010: очередь/AP/движение, LOS, укрытия, пути (AStarGrid2D),
+## атаки, прицельный выстрел, ближний бой, клин и его починка.
+## Все функции возвращают новое состояние и не мутируют вход; RNG не используется —
+## проверки идут через переданный check_fn (в игре — Game.check).
 ## Клетки — Vector2i; препятствия — { cell, cover }.
 
 const GridCore := preload("res://scripts/core/grid_rules.gd")
+const SkillCheckCore := preload("res://scripts/core/skill_check.gd")
+const CharacterCore := preload("res://scripts/core/character_rules.gd")
 
 const MAX_AP: int = 2
 const MOVE_COST: int = 1
 const MOVE_RANGE: int = 4
 const HALF_COVER_BONUS: int = 2
+const BASE_ATTACK_DIFFICULTY: int = 10
+const AIMED_MODIFIER: int = -2
+const AIMED_DAMAGE_BONUS: int = 2
+const CRIT_DAMAGE_MULTIPLIER: int = 2
+const SHOT_AP_COST: int = 1
+const AIMED_AP_COST: int = 2
+const MELEE_AP_COST: int = 1
+const MELEE_RANGE: int = 1
+const JAM_REPAIR_AP_COST: int = 1
+const JAM_REPAIR_DIFFICULTY: int = 12
+const JAM_REPAIR_AP_REFUND: int = 1
 
 const TEAM_PLAYER: String = "player"
 const TEAM_ENEMY: String = "enemy"
@@ -34,7 +49,8 @@ const NEIGHBOR_OFFSETS: Array[Vector2i] = [
 
 ## Начальное состояние боя. Юниты нормализуются, очередь — игрок → враги по id.
 ## Первый юнит начинает ход с MAX_AP, остальные получают AP в начале своего хода.
-static func create_state(units: Array, obstacles: Array = []) -> Dictionary:
+## catalog — данные боя { weapons: { id: { damage, range } }, perks: { id: {...} } }.
+static func create_state(units: Array, obstacles: Array = [], catalog: Dictionary = {}) -> Dictionary:
 	var normalized_units: Array = []
 	var seen_ids: Dictionary = {}
 	for unit_value in units:
@@ -52,12 +68,73 @@ static func create_state(units: Array, obstacles: Array = []) -> Dictionary:
 	var state: Dictionary = {
 		"units": normalized_units,
 		"obstacles": normalize_obstacles(obstacles),
+		"catalog": normalize_catalog(catalog),
 		"active_unit_id": "",
 		"round": 1,
 		"status": STATUS_ONGOING,
 		"log": [],
 	}
 	return refresh_status(state)
+
+
+## Каталог боя: { weapons: { id: { damage, range } }, perks: { id: {...} } }.
+## Некорректные записи отбрасываются; вход не мутируется.
+static func normalize_catalog(catalog: Dictionary) -> Dictionary:
+	var weapons: Dictionary = {}
+	var weapons_value: Variant = catalog.get("weapons", {})
+	if weapons_value is Dictionary:
+		for weapon_key in (weapons_value as Dictionary).keys():
+			var weapon_id: String = String(weapon_key)
+			var weapon_def_value: Dictionary = normalize_weapon_def(
+				(weapons_value as Dictionary)[weapon_key]
+			)
+			if weapon_id.is_empty() or weapon_def_value.is_empty():
+				continue
+			weapon_def_value["id"] = weapon_id
+			weapons[weapon_id] = weapon_def_value
+	var perks: Dictionary = {}
+	var perks_value: Variant = catalog.get("perks", {})
+	if perks_value is Dictionary:
+		for perk_key in (perks_value as Dictionary).keys():
+			var perk_id: String = String(perk_key)
+			var perk_value: Variant = (perks_value as Dictionary)[perk_key]
+			if perk_id.is_empty() or not (perk_value is Dictionary):
+				continue
+			perks[perk_id] = (perk_value as Dictionary).duplicate(true)
+	return {"weapons": weapons, "perks": perks}
+
+
+## Нормализовать оружие: damage и range — целые ≥ 1; иначе {}.
+static func normalize_weapon_def(value: Variant) -> Dictionary:
+	if not (value is Dictionary):
+		return {}
+	var data: Dictionary = value
+	var damage_value: Variant = data.get("damage", null)
+	var range_value: Variant = data.get("range", null)
+	if not ((damage_value is int or damage_value is float) and (range_value is int or range_value is float)):
+		return {}
+	var damage: int = int(damage_value)
+	var weapon_range: int = int(range_value)
+	if damage < 1 or weapon_range < 1:
+		return {}
+	return {"damage": damage, "range": weapon_range}
+
+
+## Нормализованное оружие из каталога состояния или {}.
+static func weapon_def(state: Dictionary, weapon_id: String) -> Dictionary:
+	if weapon_id.is_empty():
+		return {}
+	var catalog_value: Variant = state.get("catalog", {})
+	if not (catalog_value is Dictionary):
+		return {}
+	var weapons_value: Variant = (catalog_value as Dictionary).get("weapons", {})
+	if not (weapons_value is Dictionary):
+		return {}
+	var def: Dictionary = normalize_weapon_def((weapons_value as Dictionary).get(weapon_id, null))
+	if def.is_empty():
+		return {}
+	def["id"] = weapon_id
+	return def
 
 
 ## Нормализовать юнита: поля из контракта боя и безопасные значения по умолчанию.
@@ -385,6 +462,178 @@ static func move_unit(state: Dictionary, unit_id: String, target_cell: Vector2i)
 	return next
 
 
+## Выстрел активного юнита по живому врагу: 1 AP (прицельный — 2 AP).
+## Проверка firearms через check_fn (в игре — Game.check); сложность 10 + укрытие,
+## прицельный — модификатор −2 и +2 к урону. Успех — урон оружия, крит — ×2,
+## крит. провал — 0 урона и клин. Недоступно при заклинивании/без LOS/вне дальности.
+## Недопустимое действие возвращает равную копию состояния без вызова проверки.
+static func resolve_shot(
+	state: Dictionary,
+	attacker_id: String,
+	target_id: String,
+	aimed: bool = false,
+	check_fn: Callable = Callable()
+) -> Dictionary:
+	var next: Dictionary = state.duplicate(true)
+	var plan: Dictionary = _shot_plan(state, attacker_id, target_id, aimed)
+	if plan.is_empty():
+		return next
+	var attacker: Dictionary = plan["attacker"]
+	var target: Dictionary = plan["target"]
+	var weapon: Dictionary = plan["weapon"]
+	var difficulty: int = int(plan["difficulty"])
+	var modifier: int = int(plan["modifier"])
+	var check: Dictionary = _run_check(
+		check_fn, _actor_for(attacker), &"firearms", difficulty, &"", modifier
+	)
+	if check.is_empty():
+		return next
+	var outcome: int = int(check["outcome"])
+	var base_damage: int = int(weapon.get("damage", 0))
+	if aimed:
+		base_damage += AIMED_DAMAGE_BONUS
+	var damage: int = _outcome_damage(outcome, base_damage)
+	var jammed_now: bool = outcome == SkillCheckCore.Outcome.CRITICAL_FAILURE
+	var attacker_ref: Dictionary = _find_unit_ref(next, attacker_id)
+	attacker_ref["ap"] = maxi(0, int(attacker_ref.get("ap", 0)) - int(plan["ap_cost"]))
+	if jammed_now:
+		attacker_ref["jammed"] = true
+	var target_hp: int = int(target.get("hp", 0))
+	if damage > 0:
+		target_hp = _apply_damage(next, target_id, damage)
+	_append_log(next, {
+		"type": "shot",
+		"attacker_id": attacker_id,
+		"target_id": target_id,
+		"weapon_id": String(weapon.get("id", "")),
+		"aimed": aimed,
+		"difficulty": difficulty,
+		"modifier": modifier,
+		"die": int(check["die"]),
+		"total": int(check["total"]),
+		"outcome": outcome,
+		"damage": damage,
+		"jammed": jammed_now,
+		"target_hp": target_hp,
+	})
+	return refresh_status(next)
+
+
+## Ближний бой активного юнита: 1 AP, цель — живой враг на ортогонально соседней клетке.
+## Проверка melee против сложности 10 через check_fn; LOS и укрытие не учитываются.
+## Успех — урон оружия с поправкой CharacterRules.melee_damage (strong/weak), крит — ×2;
+## крит. провал не клинит оружие. Недопустимое действие — равная копия без проверки.
+static func resolve_melee(
+	state: Dictionary,
+	attacker_id: String,
+	target_id: String,
+	check_fn: Callable = Callable()
+) -> Dictionary:
+	var next: Dictionary = state.duplicate(true)
+	if not _can_act(state, attacker_id):
+		return next
+	var attacker: Dictionary = get_unit(state, attacker_id)
+	if int(attacker.get("ap", 0)) < MELEE_AP_COST:
+		return next
+	var weapon: Dictionary = weapon_def(state, String(attacker.get("weapon_id", "")))
+	if weapon.is_empty():
+		return next
+	var target: Dictionary = _enemy_target(state, attacker, target_id)
+	if target.is_empty():
+		return next
+	var from_cell: Vector2i = attacker.get("cell", GridCore.INVALID_CELL)
+	var to_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
+	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(to_cell):
+		return next
+	if _grid_distance(from_cell, to_cell) != MELEE_RANGE:
+		return next
+	var difficulty: int = BASE_ATTACK_DIFFICULTY
+	var actor: Dictionary = _actor_for(attacker)
+	var check: Dictionary = _run_check(check_fn, actor, &"melee", difficulty, &"", 0)
+	if check.is_empty():
+		return next
+	var outcome: int = int(check["outcome"])
+	var base_damage: int = CharacterCore.melee_damage(
+		int(weapon.get("damage", 0)), actor, _perk_defs(state)
+	)
+	var damage: int = _outcome_damage(outcome, base_damage)
+	var attacker_ref: Dictionary = _find_unit_ref(next, attacker_id)
+	attacker_ref["ap"] = maxi(0, int(attacker_ref.get("ap", 0)) - MELEE_AP_COST)
+	var target_hp: int = int(target.get("hp", 0))
+	if damage > 0:
+		target_hp = _apply_damage(next, target_id, damage)
+	_append_log(next, {
+		"type": "melee",
+		"attacker_id": attacker_id,
+		"target_id": target_id,
+		"weapon_id": String(weapon.get("id", "")),
+		"difficulty": difficulty,
+		"die": int(check["die"]),
+		"total": int(check["total"]),
+		"outcome": outcome,
+		"damage": damage,
+		"target_hp": target_hp,
+	})
+	return refresh_status(next)
+
+
+## Починка клина: 1 AP, проверка mechanics (основной) + половина firearms (вторичный)
+## против сложности 12 через check_fn. Успех снимает клин; крит. успех возвращает 1 AP;
+## провал обнуляет оставшиеся AP; крит. провал обнуляет AP и клинит до конца боя.
+## Недоступна без клина, при клине до конца боя, без AP или не в свой ход.
+static func repair_jam(state: Dictionary, unit_id: String, check_fn: Callable = Callable()) -> Dictionary:
+	var next: Dictionary = state.duplicate(true)
+	if not _can_act(state, unit_id):
+		return next
+	var unit: Dictionary = get_unit(state, unit_id)
+	if int(unit.get("ap", 0)) < JAM_REPAIR_AP_COST:
+		return next
+	if not bool(unit.get("jammed", false)) or bool(unit.get("jammed_until_end", false)):
+		return next
+	var difficulty: int = JAM_REPAIR_DIFFICULTY
+	var check: Dictionary = _run_check(
+		check_fn, _actor_for(unit), &"mechanics", difficulty, &"firearms", 0
+	)
+	if check.is_empty():
+		return next
+	var outcome: int = int(check["outcome"])
+	var unit_ref: Dictionary = _find_unit_ref(next, unit_id)
+	var ap_after: int = maxi(0, int(unit_ref.get("ap", 0)) - JAM_REPAIR_AP_COST)
+	var repaired: bool = false
+	var jammed_until_end: bool = bool(unit_ref.get("jammed_until_end", false))
+	var ap_restored: int = 0
+	if outcome == SkillCheckCore.Outcome.CRITICAL_FAILURE:
+		jammed_until_end = true
+		ap_after = 0
+	elif outcome == SkillCheckCore.Outcome.FAILURE:
+		ap_after = 0
+	else:
+		repaired = true
+		unit_ref["jammed"] = false
+		unit_ref["jammed_until_end"] = false
+		if outcome == SkillCheckCore.Outcome.CRITICAL_SUCCESS:
+			ap_restored = mini(JAM_REPAIR_AP_REFUND, MAX_AP - ap_after)
+			ap_after += ap_restored
+	if not repaired:
+		unit_ref["jammed"] = true
+		unit_ref["jammed_until_end"] = jammed_until_end
+	unit_ref["ap"] = ap_after
+	_append_log(next, {
+		"type": "repair_jam",
+		"unit_id": unit_id,
+		"difficulty": difficulty,
+		"die": int(check["die"]),
+		"total": int(check["total"]),
+		"outcome": outcome,
+		"repaired": repaired,
+		"jammed": bool(unit_ref.get("jammed", false)),
+		"jammed_until_end": bool(unit_ref.get("jammed_until_end", false)),
+		"ap": ap_after,
+		"ap_restored": ap_restored,
+	})
+	return next
+
+
 ## Конец хода (0 AP): следующий живой юнит в очереди, AP восстанавливается до 2.
 ## При переходе через конец очереди раунд увеличивается. В терминальном статусе — no-op.
 static func end_turn(state: Dictionary) -> Dictionary:
@@ -506,6 +755,141 @@ static func _order_cells_bfs(start: Vector2i, reachable: Dictionary) -> Array[Ve
 			ordered.append(next_cell)
 			queue.append(next_cell)
 	return ordered
+
+
+## Проверка доступности выстрела и его параметры (без RNG и без вызова check_fn).
+static func _shot_plan(
+	state: Dictionary,
+	attacker_id: String,
+	target_id: String,
+	aimed: bool
+) -> Dictionary:
+	if not _can_act(state, attacker_id):
+		return {}
+	var attacker: Dictionary = get_unit(state, attacker_id)
+	var ap_cost: int = AIMED_AP_COST if aimed else SHOT_AP_COST
+	if int(attacker.get("ap", 0)) < ap_cost:
+		return {}
+	if bool(attacker.get("jammed", false)):
+		return {}
+	var weapon: Dictionary = weapon_def(state, String(attacker.get("weapon_id", "")))
+	if weapon.is_empty():
+		return {}
+	var target: Dictionary = _enemy_target(state, attacker, target_id)
+	if target.is_empty():
+		return {}
+	var from_cell: Vector2i = attacker.get("cell", GridCore.INVALID_CELL)
+	var to_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
+	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(to_cell) or from_cell == to_cell:
+		return {}
+	var distance: int = _grid_distance(from_cell, to_cell)
+	if distance > int(weapon.get("range", 0)):
+		return {}
+	if not has_los(state, from_cell, to_cell):
+		return {}
+	var cover: int = cover_bonus(state, from_cell, to_cell)
+	return {
+		"attacker": attacker,
+		"target": target,
+		"weapon": weapon,
+		"difficulty": BASE_ATTACK_DIFFICULTY + cover,
+		"modifier": AIMED_MODIFIER if aimed else 0,
+		"ap_cost": ap_cost,
+		"cover_bonus": cover,
+	}
+
+
+## Живой враг-цель или {} (не сам атакующий, не союзник, не мёртвый).
+static func _enemy_target(state: Dictionary, attacker: Dictionary, target_id: String) -> Dictionary:
+	if target_id.is_empty() or target_id == String(attacker.get("id", "")):
+		return {}
+	var target: Dictionary = get_unit(state, target_id)
+	if target.is_empty() or int(target.get("hp", 0)) <= 0:
+		return {}
+	if String(target.get("team", "")) == String(attacker.get("team", "")):
+		return {}
+	return target
+
+
+## Юнит может действовать: бой идёт, это активный живой юнит.
+static func _can_act(state: Dictionary, unit_id: String) -> bool:
+	if String(state.get("status", "")) != STATUS_ONGOING:
+		return false
+	if unit_id.is_empty() or unit_id != active_unit_id(state):
+		return false
+	var unit: Dictionary = get_unit(state, unit_id)
+	return not unit.is_empty() and int(unit.get("hp", 0)) > 0
+
+
+## Манхэттенская дистанция в клетках (движение и дальность — ортогональные).
+static func _grid_distance(from_cell: Vector2i, to_cell: Vector2i) -> int:
+	return absi(from_cell.x - to_cell.x) + absi(from_cell.y - to_cell.y)
+
+
+static func _outcome_damage(outcome: int, base_damage: int) -> int:
+	if outcome == SkillCheckCore.Outcome.SUCCESS:
+		return base_damage
+	if outcome == SkillCheckCore.Outcome.CRITICAL_SUCCESS:
+		return base_damage * CRIT_DAMAGE_MULTIPLIER
+	return 0
+
+
+static func _apply_damage(next: Dictionary, target_id: String, damage: int) -> int:
+	var target_ref: Dictionary = _find_unit_ref(next, target_id)
+	if target_ref.is_empty():
+		return 0
+	var hp: int = maxi(0, int(target_ref.get("hp", 0)) - maxi(0, damage))
+	target_ref["hp"] = hp
+	return hp
+
+
+## Вызвать check_fn по контракту Game.check и вернуть безопасный результат или {}.
+static func _run_check(
+	check_fn: Callable,
+	actor: Dictionary,
+	primary: StringName,
+	difficulty: int,
+	secondary: StringName = &"",
+	extra_modifier: int = 0
+) -> Dictionary:
+	if not check_fn.is_valid():
+		return {}
+	var raw: Variant = check_fn.call(actor, primary, difficulty, secondary, extra_modifier)
+	if not (raw is Dictionary):
+		return {}
+	var result: Dictionary = raw
+	var outcome_value: Variant = result.get("outcome", null)
+	if not (outcome_value is int or outcome_value is float):
+		return {}
+	var outcome: int = int(outcome_value)
+	if outcome < SkillCheckCore.Outcome.CRITICAL_FAILURE or outcome > SkillCheckCore.Outcome.CRITICAL_SUCCESS:
+		return {}
+	var die_value: Variant = result.get("die", 0)
+	var total_value: Variant = result.get("total", 0)
+	var die: int = int(die_value) if die_value is int or die_value is float else 0
+	var total: int = int(total_value) if total_value is int or total_value is float else 0
+	return {"outcome": outcome, "die": die, "total": total, "difficulty": difficulty}
+
+
+static func _actor_for(unit: Dictionary) -> Dictionary:
+	var attributes: Variant = unit.get("attributes", {})
+	var skills: Variant = unit.get("skills", {})
+	var perks: Variant = unit.get("perks", [])
+	return {
+		"attributes": attributes.duplicate(true) if attributes is Dictionary else {},
+		"skills": skills.duplicate(true) if skills is Dictionary else {},
+		"perks": perks.duplicate() if perks is Array else [],
+	}
+
+
+static func _perk_defs(state: Dictionary) -> Dictionary:
+	var catalog_value: Variant = state.get("catalog", {})
+	if not (catalog_value is Dictionary):
+		return {}
+	var perks_value: Variant = (catalog_value as Dictionary).get("perks", {})
+	if not (perks_value is Dictionary):
+		return {}
+	return perks_value
 
 
 static func _can_move(state: Dictionary, unit_id: String) -> bool:

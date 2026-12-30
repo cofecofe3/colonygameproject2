@@ -1,0 +1,7 @@
+{
+  "id": "wpn_pistol",
+  "name_key": "item.wpn_pistol.name",
+  "description_key": "item.wpn_pistol.description",
+  "damage": 3,
+  "range": 5
+}
