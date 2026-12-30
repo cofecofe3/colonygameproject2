@@ -671,7 +671,8 @@ func test_shot_validation_cover_los_range_ap_and_malformed_check() -> void:
 	eq(CombatCore.get_unit(opened, "enemy_1").get("hp", -1), 8 - base_damage, "без укрытия тот же бросок — успех")
 	eq(_last_log(opened).get("difficulty", 0), 10, "без укрытия сложность 10")
 
-	var flank_player: Dictionary = _fighter("player", "player", Vector2i(6, 3), 14, "wpn_pistol", {"firearms": 1})
+	# Фланговая позиция не вплотную к цели (вплотную стрельба запрещена, T-011).
+	var flank_player: Dictionary = _fighter("player", "player", Vector2i(6, 4), 14, "wpn_pistol", {"firearms": 1})
 	var flank_state: Dictionary = _combat_state(
 		flank_player, enemy, [{"cell": Vector2i(4, 2), "cover": "half"}]
 	)
@@ -735,13 +736,14 @@ func test_shot_validation_cover_los_range_ap_and_malformed_check() -> void:
 	)
 	eq((turn_check["box"] as Dictionary)["calls"], 0, "чужой ход не вызывает проверку")
 
-	var ally: Dictionary = _fighter("ally", "player", Vector2i(2, 4), 10, "wpn_pistol", {"firearms": 2})
+	# id союзника позже "player", чтобы активным был именно игрок.
+	var ally: Dictionary = _fighter("player_ally", "player", Vector2i(2, 4), 10, "wpn_pistol", {"firearms": 2})
 	var team_state: Dictionary = CombatCore.create_state(
 		[player, ally, enemy], [], _catalog()
 	)
 	var team_check: Dictionary = _counting_checker()
 	eq(
-		CombatCore.resolve_shot(team_state, "player", "ally", false, team_check["fn"]),
+		CombatCore.resolve_shot(team_state, "player", "player_ally", false, team_check["fn"]),
 		team_state,
 		"стрелять по союзнику нельзя"
 	)
@@ -1179,3 +1181,464 @@ func test_attacks_use_game_check_rng_and_refresh_victory_defeat() -> void:
 	eq(defeat_log.get("target_id", ""), "player", "в журнале цель — игрок")
 	eq(defeat_log.get("damage", 0), base_damage, "урон врага равен урону оружия")
 	eq(CombatCore.get_unit(defeat, "enemy_1").get("ap", -1), 1, "враг потратил 1 AP")
+
+
+func test_is_engaged_detects_living_orthogonal_enemies_only() -> void:
+	var player: Dictionary = _fighter("player", "player", Vector2i(5, 5), 14, "wpn_pistol", {"firearms": 2})
+	for offset in [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]:
+		var enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(5, 5) + offset, 8, "")
+		var state: Dictionary = _combat_state(player, enemy)
+		expect(CombatCore.is_engaged(state, "player"), "враг %s — игрок в контакте" % offset)
+		expect(CombatCore.is_engaged(state, player), "словарь юнита — тоже в контакте")
+		expect(CombatCore.is_engaged(state, CombatCore.active_unit(state)), "активный юнит в контакте")
+		expect(CombatCore.is_engaged(state, "enemy_1"), "враг тоже в контакте с игроком")
+
+	var diagonal: Dictionary = _combat_state(
+		player, _fighter("enemy_1", "enemy", Vector2i(6, 6), 8, "")
+	)
+	expect(not CombatCore.is_engaged(diagonal, "player"), "диагональ — не контакт")
+	expect(not CombatCore.is_engaged(diagonal, "enemy_1"), "диагональ — не контакт для врага")
+
+	var distance_two: Dictionary = _combat_state(
+		player, _fighter("enemy_1", "enemy", Vector2i(5, 3), 8, "")
+	)
+	expect(not CombatCore.is_engaged(distance_two, "player"), "дистанция 2 — не контакт")
+
+	var far_enemy: Dictionary = _fighter("enemy_2", "enemy", Vector2i(10, 10), 8, "")
+	var ally: Dictionary = _fighter("player_ally", "player", Vector2i(6, 5), 10, "wpn_pistol", {"firearms": 2})
+	var with_ally: Dictionary = CombatCore.create_state([player, ally, far_enemy], [], _catalog())
+	expect(not CombatCore.is_engaged(with_ally, "player"), "союзник рядом — не контакт")
+	expect(not CombatCore.is_engaged(with_ally, "player_ally"), "союзник не в контакте")
+
+	var dead_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(6, 5), 8, "")
+	dead_enemy["hp"] = 0
+	var with_dead: Dictionary = CombatCore.create_state([player, dead_enemy, far_enemy], [], _catalog())
+	expect(not CombatCore.is_engaged(with_dead, "player"), "мёртвый враг рядом не считается контактом")
+	expect(not CombatCore.is_engaged(with_dead, "enemy_1"), "мёртвый юнит не в контакте")
+
+	expect(not CombatCore.is_engaged(with_dead, ""), "пустой id → false")
+	expect(not CombatCore.is_engaged(with_dead, "missing"), "неизвестный id → false")
+	expect(not CombatCore.is_engaged(with_dead, {}), "пустой словарь → false")
+	expect(
+		CombatCore.is_engaged(with_dead, {"team": "enemy", "cell": Vector2i(6, 5), "hp": 5}),
+		"словарь без id проверяется по team/cell/hp"
+	)
+	expect(
+		not CombatCore.is_engaged(with_dead, {"team": "enemy", "cell": Vector2i(6, 5), "hp": 0}),
+		"словарь с hp 0 → false"
+	)
+	expect(not CombatCore.is_engaged(with_dead, 42), "некорректный тип → false")
+
+
+func test_engaged_units_cannot_shoot_normal_or_aimed_but_can_melee() -> void:
+	var base_damage: int = int((_weapons()["wpn_pistol"] as Dictionary).get("damage", 0))
+	var player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {"firearms": 10, "melee": 2}
+	)
+	var adjacent: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 20, "wpn_pistol", {"firearms": 10}
+	)
+	var far_enemy: Dictionary = _fighter("enemy_2", "enemy", Vector2i(6, 2), 20, "")
+	var state: Dictionary = CombatCore.create_state([player, adjacent, far_enemy], [], _catalog())
+	expect(CombatCore.is_engaged(state, "player"), "враг вплотную — игрок в контакте")
+	expect(not CombatCore.can_shoot(state, "player", "enemy_1"), "can_shoot по соседнему врагу — false")
+	expect(not CombatCore.can_shoot(state, "player", "enemy_2"), "can_shoot по дальнему врагу в контакте — false")
+	expect(not CombatCore.can_shoot(state, "player", "enemy_2", true), "прицельный в контакте — false")
+
+	var check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_shot(state, "player", "enemy_1", false, check["fn"]),
+		state,
+		"в контакте обычный выстрел по соседнему врагу недоступен"
+	)
+	eq(
+		CombatCore.resolve_shot(state, "player", "enemy_2", false, check["fn"]),
+		state,
+		"в контакте обычный выстрел по дальнему врагу недоступен"
+	)
+	eq(
+		CombatCore.resolve_shot(state, "player", "enemy_2", true, check["fn"]),
+		state,
+		"в контакте прицельный выстрел по дальнему врагу недоступен"
+	)
+	eq(
+		CombatCore.resolve_shot(state, "player", "enemy_1", true, check["fn"]),
+		state,
+		"в контакте прицельный выстрел по соседнему врагу недоступен"
+	)
+	eq((check["box"] as Dictionary)["calls"], 0, "запрещённые выстрелы в контакте не вызывают проверку")
+
+	var melee: Dictionary = CombatCore.resolve_melee(state, "player", "enemy_1", _checker_for_dice([10]))
+	eq(
+		CombatCore.get_unit(melee, "enemy_1").get("hp", -1),
+		20 - base_damage,
+		"в контакте ближний бой доступен и наносит урон"
+	)
+	eq(CombatCore.get_unit(melee, "player").get("ap", -1), 1, "ближний бой в контакте тратит 1 AP")
+
+	# Враг в контакте тоже не может стрелять (правило одинаково для игрока и врагов).
+	var enemy_turn: Dictionary = CombatCore.end_turn(state)
+	eq(CombatCore.active_unit_id(enemy_turn), "enemy_1", "ход перешёл врагу")
+	expect(CombatCore.is_engaged(enemy_turn, "enemy_1"), "враг в контакте с игроком")
+	expect(not CombatCore.can_shoot(enemy_turn, "enemy_1", "player"), "враг в контакте не может стрелять")
+	var enemy_check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_shot(enemy_turn, "enemy_1", "player", false, enemy_check["fn"]),
+		enemy_turn,
+		"выстрел врага в контакте отклонён"
+	)
+	eq(
+		CombatCore.resolve_shot(enemy_turn, "enemy_1", "player", true, enemy_check["fn"]),
+		enemy_turn,
+		"прицельный выстрел врага в контакте отклонён"
+	)
+	eq((enemy_check["box"] as Dictionary)["calls"], 0, "выстрел врага в контакте не вызывает проверку")
+
+	# Диагональный враг не в контакте — стрельба разрешена.
+	var diagonal_state: Dictionary = _combat_state(
+		player, _fighter("enemy_1", "enemy", Vector2i(3, 3), 20, "")
+	)
+	expect(not CombatCore.is_engaged(diagonal_state, "player"), "диагональный враг не в контакте")
+	expect(CombatCore.can_shoot(diagonal_state, "player", "enemy_1"), "по диагональному врагу стрелять можно")
+	var diagonal_shot: Dictionary = CombatCore.resolve_shot(
+		diagonal_state, "player", "enemy_1", false, _checker_for_dice([10])
+	)
+	eq(
+		_last_log(diagonal_shot).get("outcome", -1),
+		SkillCore.Outcome.SUCCESS,
+		"выстрел по диагональному врагу успешен"
+	)
+	eq(
+		CombatCore.get_unit(diagonal_shot, "enemy_1").get("hp", -1),
+		20 - base_damage,
+		"урон по диагональному врагу"
+	)
+
+	# Мёртвый враг вплотную не блокирует стрельбу.
+	var dead_adjacent: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")
+	dead_adjacent["hp"] = 0
+	var far_enemy2: Dictionary = _fighter("enemy_2", "enemy", Vector2i(6, 2), 20, "")
+	var dead_state: Dictionary = CombatCore.create_state([player, dead_adjacent, far_enemy2], [], _catalog())
+	expect(not CombatCore.is_engaged(dead_state, "player"), "мёртвый враг вплотную не считается контактом")
+	expect(CombatCore.can_shoot(dead_state, "player", "enemy_2"), "стрельба при мёртвом враге вплотную разрешена")
+	var dead_shot: Dictionary = CombatCore.resolve_shot(
+		dead_state, "player", "enemy_2", false, _checker_for_dice([10])
+	)
+	eq(
+		_last_log(dead_shot).get("outcome", -1),
+		SkillCore.Outcome.SUCCESS,
+		"выстрел при мёртвом враге вплотную успешен"
+	)
+
+	# Союзник вплотную не блокирует стрельбу.
+	var ally_adjacent: Dictionary = _fighter("player_ally", "player", Vector2i(3, 2), 10, "wpn_pistol", {"firearms": 2})
+	var ally_state: Dictionary = CombatCore.create_state([player, ally_adjacent, far_enemy], [], _catalog())
+	expect(not CombatCore.is_engaged(ally_state, "player"), "союзник вплотную не считается контактом")
+	expect(CombatCore.can_shoot(ally_state, "player", "enemy_2"), "при союзнике вплотную стрельба разрешена")
+	var ally_shot: Dictionary = CombatCore.resolve_shot(
+		ally_state, "player", "enemy_2", false, _checker_for_dice([10])
+	)
+	eq(
+		_last_log(ally_shot).get("outcome", -1),
+		SkillCore.Outcome.SUCCESS,
+		"выстрел при союзнике вплотную успешен"
+	)
+
+
+func test_push_moves_adjacent_enemy_away_costs_ap_and_logs_without_damage() -> void:
+	var player: Dictionary = _fighter("player", "player", Vector2i(2, 2), 14, "wpn_pistol", {"firearms": 2})
+	var enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")
+	var state: Dictionary = _combat_state(player, enemy)
+	expect(CombatCore.can_push(state, "player", "enemy_1"), "толчок соседнего врага доступен")
+
+	var pushed: Dictionary = CombatCore.resolve_push(state, "player", "enemy_1")
+	var moved_enemy: Dictionary = CombatCore.get_unit(pushed, "enemy_1")
+	eq(moved_enemy.get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "враг сдвинут на 1 клетку прямо от толкающего")
+	eq(moved_enemy.get("hp", -1), 8, "толчок не наносит урона")
+	eq(moved_enemy.get("jammed", true), false, "толчок не меняет клин цели")
+	eq(moved_enemy.get("ap", -1), 0, "AP цели не меняются (у врага 0 вне хода)")
+	eq(CombatCore.get_unit(pushed, "player").get("ap", -1), 1, "толчок тратит 1 AP")
+	eq(CombatCore.get_unit(pushed, "player").get("jammed", true), false, "толчок не клинит оружие")
+	eq(pushed.get("active_unit_id", ""), "player", "ход остаётся у толкающего")
+	eq(pushed.get("status", ""), CombatCore.STATUS_ONGOING, "бой продолжается")
+	eq(CombatCore.unit_at(pushed, Vector2i(3, 2)), {}, "старая клетка цели освободилась")
+	eq(String(CombatCore.unit_at(pushed, Vector2i(4, 2)).get("id", "")), "enemy_1", "цель на новой клетке")
+	var log_entry: Dictionary = _last_log(pushed)
+	eq(log_entry.get("type", ""), "push", "в журнале тип push")
+	eq(log_entry.get("attacker_id", ""), "player", "в журнале толкающий")
+	eq(log_entry.get("target_id", ""), "enemy_1", "в журнале цель толчка")
+	eq(log_entry.get("from", Vector2i(-1, -1)), Vector2i(3, 2), "в журнале исходная клетка цели")
+	eq(log_entry.get("to", Vector2i(-1, -1)), Vector2i(4, 2), "в журнале новая клетка цели")
+	eq((pushed.get("log", []) as Array).size(), 1, "одна запись в журнале")
+	eq(
+		CombatCore.get_unit(state, "enemy_1").get("cell", Vector2i(-1, -1)),
+		Vector2i(3, 2),
+		"исходное состояние не изменилось (клетка)"
+	)
+	eq(CombatCore.get_unit(state, "player").get("ap", -1), 2, "исходное состояние не изменилось (AP)")
+	eq((state.get("log", []) as Array).size(), 0, "исходный журнал пуст")
+
+	# Сдвиг во все 4 ортогональных направления (С, В, Ю, З).
+	for offset in [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]:
+		var center: Vector2i = Vector2i(5, 5)
+		var pusher: Dictionary = _fighter("player", "player", center, 14, "wpn_pistol", {"firearms": 2})
+		var victim: Dictionary = _fighter("enemy_1", "enemy", center + offset, 8, "")
+		var dir_state: Dictionary = _combat_state(pusher, victim)
+		var dir_result: Dictionary = CombatCore.resolve_push(dir_state, "player", "enemy_1")
+		eq(
+			CombatCore.get_unit(dir_result, "enemy_1").get("cell", Vector2i(-1, -1)),
+			center + offset * 2,
+			"направление %s: цель сдвинута на клетку дальше" % offset
+		)
+		eq(CombatCore.get_unit(dir_result, "player").get("ap", -1), 1, "направление %s: 1 AP" % offset)
+
+	# Толчок не требует оружия/проверки и доступен с заклиненным оружием.
+	var unarmed_jammed: Dictionary = _fighter("player", "player", Vector2i(2, 2), 14, "", {})
+	unarmed_jammed["jammed"] = true
+	var unarmed_state: Dictionary = _combat_state(unarmed_jammed, enemy)
+	expect(CombatCore.can_push(unarmed_state, "player", "enemy_1"), "толчок доступен без оружия и при клине")
+	var unarmed_push: Dictionary = CombatCore.resolve_push(unarmed_state, "player", "enemy_1")
+	eq(
+		CombatCore.get_unit(unarmed_push, "enemy_1").get("cell", Vector2i(-1, -1)),
+		Vector2i(4, 2),
+		"толчок без оружия сдвигает цель"
+	)
+	eq(CombatCore.get_unit(unarmed_push, "player").get("jammed", false), true, "толчок не снимает клин")
+
+	# Мёртвый юнит не занимает клетку — толчок в неё возможен.
+	var corpse: Dictionary = _fighter("enemy_2", "enemy", Vector2i(4, 2), 8, "")
+	corpse["hp"] = 0
+	var corpse_state: Dictionary = CombatCore.create_state([player, enemy, corpse], [], _catalog())
+	expect(CombatCore.can_push(corpse_state, "player", "enemy_1"), "мёртвый юнит не блокирует клетку толчка")
+	var corpse_push: Dictionary = CombatCore.resolve_push(corpse_state, "player", "enemy_1")
+	eq(
+		CombatCore.get_unit(corpse_push, "enemy_1").get("cell", Vector2i(-1, -1)),
+		Vector2i(4, 2),
+		"цель сдвинута на клетку с мёртвым юнитом"
+	)
+
+
+func test_push_blocked_when_destination_occupied_obstacle_out_of_bounds_or_not_adjacent() -> void:
+	var player: Dictionary = _fighter("player", "player", Vector2i(2, 2), 14, "wpn_pistol", {"firearms": 2})
+	var enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")
+
+	# Клетка сдвига занята живым юнитом (врагом или союзником).
+	var blocker_enemy: Dictionary = _fighter("enemy_2", "enemy", Vector2i(4, 2), 8, "")
+	var occupied_by_enemy: Dictionary = CombatCore.create_state([player, enemy, blocker_enemy], [], _catalog())
+	expect(
+		not CombatCore.can_push(occupied_by_enemy, "player", "enemy_1"),
+		"занятая врагом клетка — толчок недоступен"
+	)
+	eq(
+		CombatCore.resolve_push(occupied_by_enemy, "player", "enemy_1"),
+		occupied_by_enemy,
+		"толчок в занятую врагом клетку — no-op"
+	)
+	var blocker_ally: Dictionary = _fighter("player_ally", "player", Vector2i(4, 2), 10, "wpn_pistol", {"firearms": 2})
+	var occupied_by_ally: Dictionary = CombatCore.create_state([player, enemy, blocker_ally], [], _catalog())
+	expect(
+		not CombatCore.can_push(occupied_by_ally, "player", "enemy_1"),
+		"занятая союзником клетка — толчок недоступен"
+	)
+	eq(
+		CombatCore.resolve_push(occupied_by_ally, "player", "enemy_1"),
+		occupied_by_ally,
+		"толчок в занятую союзником клетку — no-op"
+	)
+
+	# Клетка сдвига — препятствие любого типа (непроходимо).
+	for cover in ["full", "half", "none"]:
+		var obstacle_state: Dictionary = _combat_state(
+			player, enemy, [{"cell": Vector2i(4, 2), "cover": cover}]
+		)
+		expect(
+			not CombatCore.can_push(obstacle_state, "player", "enemy_1"),
+			"препятствие %s — толчок недоступен" % cover
+		)
+		eq(
+			CombatCore.resolve_push(obstacle_state, "player", "enemy_1"),
+			obstacle_state,
+			"толчок в препятствие %s — no-op" % cover
+		)
+
+	# Клетка сдвига за границей сетки (все четыре края).
+	var edge_player: Dictionary = _fighter("player", "player", Vector2i(10, 2), 14, "wpn_pistol", {"firearms": 2})
+	var edge_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(11, 2), 8, "")
+	var edge_state: Dictionary = _combat_state(edge_player, edge_enemy)
+	expect(not CombatCore.can_push(edge_state, "player", "enemy_1"), "сдвиг за правый край — недоступен")
+	eq(CombatCore.resolve_push(edge_state, "player", "enemy_1"), edge_state, "толчок за правый край — no-op")
+	var left_player: Dictionary = _fighter("player", "player", Vector2i(1, 2), 14, "wpn_pistol", {"firearms": 2})
+	var left_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(0, 2), 8, "")
+	var left_state: Dictionary = _combat_state(left_player, left_enemy)
+	eq(CombatCore.resolve_push(left_state, "player", "enemy_1"), left_state, "толчок за левый край — no-op")
+	var top_player: Dictionary = _fighter("player", "player", Vector2i(2, 1), 14, "wpn_pistol", {"firearms": 2})
+	var top_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(2, 0), 8, "")
+	var top_state: Dictionary = _combat_state(top_player, top_enemy)
+	eq(CombatCore.resolve_push(top_state, "player", "enemy_1"), top_state, "толчок за верхний край — no-op")
+	var bottom_player: Dictionary = _fighter("player", "player", Vector2i(2, 10), 14, "wpn_pistol", {"firearms": 2})
+	var bottom_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(2, 11), 8, "")
+	var bottom_state: Dictionary = _combat_state(bottom_player, bottom_enemy)
+	eq(CombatCore.resolve_push(bottom_state, "player", "enemy_1"), bottom_state, "толчок за нижний край — no-op")
+
+	# Цель не в контакте: далеко, по диагонали, союзник, мёртвый, сам толкающий, неизвестный.
+	var far_state: Dictionary = _combat_state(
+		player, _fighter("enemy_1", "enemy", Vector2i(4, 2), 8, "")
+	)
+	expect(not CombatCore.can_push(far_state, "player", "enemy_1"), "цель на дистанции 2 — недоступна")
+	eq(CombatCore.resolve_push(far_state, "player", "enemy_1"), far_state, "толчок дальней цели — no-op")
+
+	var diagonal_state: Dictionary = _combat_state(
+		player, _fighter("enemy_1", "enemy", Vector2i(3, 3), 8, "")
+	)
+	expect(not CombatCore.can_push(diagonal_state, "player", "enemy_1"), "диагональная цель — недоступна")
+	eq(CombatCore.resolve_push(diagonal_state, "player", "enemy_1"), diagonal_state, "толчок по диагонали — no-op")
+
+	var ally_target: Dictionary = _fighter("player_ally", "player", Vector2i(3, 2), 10, "wpn_pistol", {"firearms": 2})
+	var ally_state: Dictionary = CombatCore.create_state(
+		[player, ally_target, _fighter("enemy_1", "enemy", Vector2i(8, 8), 8, "")], [], _catalog()
+	)
+	expect(not CombatCore.can_push(ally_state, "player", "player_ally"), "толчок союзника — недоступен")
+	eq(CombatCore.resolve_push(ally_state, "player", "player_ally"), ally_state, "толчок союзника — no-op")
+
+	var dead_target: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")
+	dead_target["hp"] = 0
+	var dead_state: Dictionary = CombatCore.create_state(
+		[player, dead_target, _fighter("enemy_2", "enemy", Vector2i(8, 8), 8, "")], [], _catalog()
+	)
+	expect(not CombatCore.can_push(dead_state, "player", "enemy_1"), "толчок мёртвого врага — недоступен")
+	eq(CombatCore.resolve_push(dead_state, "player", "enemy_1"), dead_state, "толчок мёртвого врага — no-op")
+
+	var base_state: Dictionary = _combat_state(player, enemy)
+	expect(not CombatCore.can_push(base_state, "player", "player"), "толчок себя — недоступен")
+	eq(CombatCore.resolve_push(base_state, "player", "player"), base_state, "толчок себя — no-op")
+	expect(not CombatCore.can_push(base_state, "player", "missing"), "толчок неизвестной цели — недоступен")
+	eq(CombatCore.resolve_push(base_state, "player", "missing"), base_state, "толчок неизвестной цели — no-op")
+
+	# Нет AP: два перемещения к врагу, затем толчок недоступен.
+	var far_pusher: Dictionary = _fighter("player", "player", Vector2i(2, 2), 14, "wpn_pistol", {"firearms": 2})
+	var wait_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(5, 5), 8, "")
+	var ap_state: Dictionary = _combat_state(far_pusher, wait_enemy)
+	ap_state = CombatCore.move_unit(ap_state, "player", Vector2i(4, 2))
+	ap_state = CombatCore.move_unit(ap_state, "player", Vector2i(4, 5))
+	eq(CombatCore.get_unit(ap_state, "player").get("cell", Vector2i(-1, -1)), Vector2i(4, 5), "игрок подошёл вплотную к врагу")
+	eq(CombatCore.get_unit(ap_state, "player").get("ap", -1), 0, "AP игрока закончились")
+	expect(CombatCore.is_engaged(ap_state, "player"), "игрок в контакте с врагом")
+	expect(not CombatCore.can_push(ap_state, "player", "enemy_1"), "без AP толчок недоступен")
+	eq(CombatCore.resolve_push(ap_state, "player", "enemy_1"), ap_state, "толчок без AP — no-op")
+
+	# Чужой ход: игрок не может толкать.
+	var enemy_turn: Dictionary = CombatCore.end_turn(base_state)
+	eq(CombatCore.active_unit_id(enemy_turn), "enemy_1", "ход перешёл врагу")
+	expect(not CombatCore.can_push(enemy_turn, "player", "enemy_1"), "не в свой ход толчок недоступен")
+	eq(CombatCore.resolve_push(enemy_turn, "player", "enemy_1"), enemy_turn, "толчок не в свой ход — no-op")
+
+	# Терминальный статус (победа): толчок недоступен.
+	var dead_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")
+	dead_enemy["hp"] = 0
+	var victory_state: Dictionary = _combat_state(player, dead_enemy)
+	eq(victory_state.get("status", ""), CombatCore.STATUS_VICTORY, "состояние победы")
+	expect(not CombatCore.can_push(victory_state, "player", "enemy_1"), "в победе толчок недоступен")
+	eq(CombatCore.resolve_push(victory_state, "player", "enemy_1"), victory_state, "толчок в терминальном статусе — no-op")
+
+
+func test_shooting_allowed_after_push_when_no_adjacent_enemies_remain() -> void:
+	var base_damage: int = int((_weapons()["wpn_pistol"] as Dictionary).get("damage", 0))
+	var player: Dictionary = _fighter("player", "player", Vector2i(2, 2), 14, "wpn_pistol", {"firearms": 2})
+	var adjacent: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 20, "")
+	var far_enemy: Dictionary = _fighter("enemy_2", "enemy", Vector2i(6, 2), 20, "")
+	var state: Dictionary = CombatCore.create_state([player, adjacent, far_enemy], [], _catalog())
+	expect(not CombatCore.can_shoot(state, "player", "enemy_2"), "до толчка стрельба запрещена")
+
+	var pushed: Dictionary = CombatCore.resolve_push(state, "player", "enemy_1")
+	eq(CombatCore.get_unit(pushed, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "враг оттолкнут на (4,2)")
+	eq(CombatCore.get_unit(pushed, "player").get("ap", -1), 1, "после толчка осталось 1 AP")
+	expect(not CombatCore.is_engaged(pushed, "player"), "после толчка рядом врагов нет")
+	expect(CombatCore.can_shoot(pushed, "player", "enemy_1"), "после толчка можно стрелять в оттолкнутого врага")
+	expect(CombatCore.can_shoot(pushed, "player", "enemy_2"), "после толчка можно стрелять в дальнего врага")
+	expect(
+		not CombatCore.can_shoot(pushed, "player", "enemy_2", true),
+		"прицельный после толчка недоступен: осталось 1 AP"
+	)
+	var aimed_check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_shot(pushed, "player", "enemy_2", true, aimed_check["fn"]),
+		pushed,
+		"прицельный выстрел после толчка недоступен (1 AP)"
+	)
+	eq((aimed_check["box"] as Dictionary)["calls"], 0, "прицельный без 2 AP не вызывает проверку")
+
+	var shot_far: Dictionary = CombatCore.resolve_shot(pushed, "player", "enemy_2", false, _checker_for_dice([10]))
+	eq(_last_log(shot_far).get("type", ""), "shot", "после толчка выстрел записан в журнал")
+	eq(_last_log(shot_far).get("target_id", ""), "enemy_2", "выстрел по дальнему врагу")
+	eq(_last_log(shot_far).get("outcome", -1), SkillCore.Outcome.SUCCESS, "выстрел после толчка успешен")
+	eq(CombatCore.get_unit(shot_far, "enemy_2").get("hp", -1), 20 - base_damage, "урон выстрела после толчка")
+	eq(CombatCore.get_unit(shot_far, "player").get("ap", -1), 0, "выстрел потратил оставшееся AP")
+
+	var shot_pushed: Dictionary = CombatCore.resolve_shot(pushed, "player", "enemy_1", false, _checker_for_dice([10]))
+	eq(_last_log(shot_pushed).get("outcome", -1), SkillCore.Outcome.SUCCESS, "выстрел в оттолкнутого врага успешен")
+	eq(CombatCore.get_unit(shot_pushed, "enemy_1").get("hp", -1), 20 - base_damage, "урон оттолкнутому врагу")
+
+	# Если рядом остался другой враг, стрельба по-прежнему запрещена.
+	var second: Dictionary = _fighter("enemy_2", "enemy", Vector2i(2, 3), 20, "")
+	var two_adjacent: Dictionary = CombatCore.create_state([player, adjacent, second], [], _catalog())
+	var pushed_one: Dictionary = CombatCore.resolve_push(two_adjacent, "player", "enemy_1")
+	eq(CombatCore.get_unit(pushed_one, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "первый враг оттолкнут")
+	expect(CombatCore.is_engaged(pushed_one, "player"), "второй враг рядом — всё ещё контакт")
+	expect(not CombatCore.can_shoot(pushed_one, "player", "enemy_2"), "при втором враге рядом стрельба запрещена")
+	var still_engaged_check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_shot(pushed_one, "player", "enemy_2", false, still_engaged_check["fn"]),
+		pushed_one,
+		"выстрел при оставшемся соседнем враге отклонён"
+	)
+	eq((still_engaged_check["box"] as Dictionary)["calls"], 0, "запрещённый выстрел не вызывает проверку")
+
+	# Враг в свой ход толкает игрока и с оставшимся AP стреляет в него.
+	var enemy_player: Dictionary = _fighter("player", "player", Vector2i(2, 2), 20, "wpn_pistol", {"firearms": 2})
+	var enemy_pusher: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 6, "wpn_pistol", {"firearms": 2})
+	var enemy_state: Dictionary = _combat_state(enemy_player, enemy_pusher)
+	var enemy_turn: Dictionary = CombatCore.end_turn(enemy_state)
+	eq(CombatCore.active_unit_id(enemy_turn), "enemy_1", "ход у врага")
+	expect(CombatCore.can_push(enemy_turn, "enemy_1", "player"), "враг может толкнуть игрока")
+	var enemy_pushed: Dictionary = CombatCore.resolve_push(enemy_turn, "enemy_1", "player")
+	eq(
+		CombatCore.get_unit(enemy_pushed, "player").get("cell", Vector2i(-1, -1)),
+		Vector2i(1, 2),
+		"игрок сдвинут от врага"
+	)
+	eq(CombatCore.get_unit(enemy_pushed, "enemy_1").get("ap", -1), 1, "враг потратил 1 AP на толчок")
+	eq(CombatCore.get_unit(enemy_pushed, "player").get("hp", -1), 20, "толчок не нанёс урона")
+	expect(not CombatCore.is_engaged(enemy_pushed, "enemy_1"), "после толчка враг не в контакте")
+	expect(CombatCore.can_shoot(enemy_pushed, "enemy_1", "player"), "враг может стрелять после толчка")
+	var enemy_shot: Dictionary = CombatCore.resolve_shot(
+		enemy_pushed, "enemy_1", "player", false, _checker_for_dice([10])
+	)
+	eq(_last_log(enemy_shot).get("type", ""), "shot", "выстрел врага после толчка записан")
+	eq(_last_log(enemy_shot).get("outcome", -1), SkillCore.Outcome.SUCCESS, "выстрел врага после толчка успешен")
+	eq(
+		CombatCore.get_unit(enemy_shot, "player").get("hp", -1),
+		20 - base_damage,
+		"игрок получил урон после выстрела врага"
+	)
+	eq(CombatCore.get_unit(enemy_shot, "enemy_1").get("ap", -1), 0, "враг потратил оставшееся AP")
+
+	# Запрещённый из-за контакта выстрел не расходует RNG: после толчка выпадает первый бросок seed.
+	var seed_twenty: int = _seed_for_die(20)
+	var game: Variant = GameScript.new()
+	game.start_run(seed_twenty)
+	var rng_state: Dictionary = CombatCore.create_state([player, adjacent, far_enemy], [], _catalog())
+	var rng_blocked: Dictionary = CombatCore.resolve_shot(
+		rng_state, "player", "enemy_2", false, Callable(game, "check")
+	)
+	eq(rng_blocked, rng_state, "выстрел в контакте отклонён без броска")
+	var rng_pushed: Dictionary = CombatCore.resolve_push(rng_state, "player", "enemy_1")
+	var rng_shot: Dictionary = CombatCore.resolve_shot(
+		rng_pushed, "player", "enemy_2", false, Callable(game, "check")
+	)
+	eq(_last_log(rng_shot).get("die", 0), 20, "после отклонённого выстрела и толчка RNG не сдвинулся — выпал 20")
+	eq(
+		_last_log(rng_shot).get("outcome", -1),
+		SkillCore.Outcome.CRITICAL_SUCCESS,
+		"крит после толчка через Game.check"
+	)
+	game.free()

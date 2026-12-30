@@ -1,7 +1,8 @@
 class_name CombatState
 extends RefCounted
-## Чистые правила боя T-008–T-010: очередь/AP/движение, LOS, укрытия, пути (AStarGrid2D),
-## атаки, прицельный выстрел, ближний бой, клин и его починка.
+## Чистые правила боя T-008–T-011: очередь/AP/движение, LOS, укрытия, пути (AStarGrid2D),
+## атаки, прицельный выстрел, ближний бой, клин и его починка, контакт (is_engaged)
+## и толчок.
 ## Все функции возвращают новое состояние и не мутируют вход; RNG не используется —
 ## проверки идут через переданный check_fn (в игре — Game.check).
 ## Клетки — Vector2i; препятствия — { cell, cover }.
@@ -25,6 +26,8 @@ const MELEE_RANGE: int = 1
 const JAM_REPAIR_AP_COST: int = 1
 const JAM_REPAIR_DIFFICULTY: int = 12
 const JAM_REPAIR_AP_REFUND: int = 1
+const PUSH_AP_COST: int = 1
+const PUSH_DISTANCE: int = 1
 
 const TEAM_PLAYER: String = "player"
 const TEAM_ENEMY: String = "enemy"
@@ -440,6 +443,34 @@ static func cover_bonus(state: Dictionary, attacker_cell: Vector2i, target_cell:
 	return int(_line_analysis(state, attacker_cell, target_cell).get("cover_bonus", 0))
 
 
+## В ближнем бою: у живого юнита есть живой враг на ортогонально соседней клетке
+## (диагонали не считаются). unit — id юнита или словарь юнита (id/team/cell/hp);
+## мёртвый, неизвестный или некорректный юнит → false.
+static func is_engaged(state: Dictionary, unit: Variant) -> bool:
+	var unit_data: Dictionary = _resolve_unit(state, unit)
+	if unit_data.is_empty() or int(unit_data.get("hp", 0)) <= 0:
+		return false
+	var unit_cell: Variant = unit_data.get("cell", null)
+	if not (unit_cell is Vector2i) or not GridCore.in_bounds(unit_cell):
+		return false
+	var team: String = String(unit_data.get("team", ""))
+	var units_value: Variant = state.get("units", [])
+	if not (units_value is Array):
+		return false
+	for other_value in (units_value as Array):
+		if not (other_value is Dictionary):
+			continue
+		var other: Dictionary = other_value
+		if int(other.get("hp", 0)) <= 0 or String(other.get("team", "")) == team:
+			continue
+		var other_cell: Variant = other.get("cell", null)
+		if not (other_cell is Vector2i) or not GridCore.in_bounds(other_cell):
+			continue
+		if _grid_distance(unit_cell, other_cell) == MELEE_RANGE:
+			return true
+	return false
+
+
 ## Перемещение активного юнита в достижимую клетку за 1 AP (до 4 клеток).
 ## Недопустимый ход возвращает копию состояния без изменений.
 static func move_unit(state: Dictionary, unit_id: String, target_cell: Vector2i) -> Dictionary:
@@ -462,10 +493,22 @@ static func move_unit(state: Dictionary, unit_id: String, target_cell: Vector2i)
 	return next
 
 
+## Доступен ли выстрел (обычный/прицельный) по цели прямо сейчас: без броска и RNG.
+## Учитывает все ограничения resolve_shot, включая запрет firearms в ближнем бою.
+static func can_shoot(
+	state: Dictionary,
+	attacker_id: String,
+	target_id: String,
+	aimed: bool = false
+) -> bool:
+	return not _shot_plan(state, attacker_id, target_id, aimed).is_empty()
+
+
 ## Выстрел активного юнита по живому врагу: 1 AP (прицельный — 2 AP).
 ## Проверка firearms через check_fn (в игре — Game.check); сложность 10 + укрытие,
 ## прицельный — модификатор −2 и +2 к урону. Успех — урон оружия, крит — ×2,
-## крит. провал — 0 урона и клин. Недоступно при заклинивании/без LOS/вне дальности.
+## крит. провал — 0 урона и клин. Недоступно при заклинивании, в ближнем бою
+## (враг на ортогонально соседней клетке), без LOS или вне дальности.
 ## Недопустимое действие возвращает равную копию состояния без вызова проверки.
 static func resolve_shot(
 	state: Dictionary,
@@ -575,6 +618,37 @@ static func resolve_melee(
 		"target_hp": target_hp,
 	})
 	return refresh_status(next)
+
+
+## Доступен ли толчок юнитом unit_id цели target_id прямо сейчас (без RNG).
+static func can_push(state: Dictionary, unit_id: String, target_id: String) -> bool:
+	return not _push_plan(state, unit_id, target_id).is_empty()
+
+
+## Толчок активного юнита: 1 AP, без проверки, броска и урона; правило одинаково
+## для игрока и врагов. Выбранный живой враг на ортогонально соседней клетке
+## сдвигается на 1 клетку прямо от толкающего, если клетка в пределах сетки,
+## свободна и проходима; иначе недоступен. Недопустимое действие возвращает
+## равную копию состояния без изменений.
+static func resolve_push(state: Dictionary, unit_id: String, target_id: String) -> Dictionary:
+	var next: Dictionary = state.duplicate(true)
+	var plan: Dictionary = _push_plan(state, unit_id, target_id)
+	if plan.is_empty():
+		return next
+	var pusher_ref: Dictionary = _find_unit_ref(next, unit_id)
+	var target_ref: Dictionary = _find_unit_ref(next, target_id)
+	if pusher_ref.is_empty() or target_ref.is_empty():
+		return next
+	pusher_ref["ap"] = maxi(0, int(pusher_ref.get("ap", 0)) - PUSH_AP_COST)
+	target_ref["cell"] = plan["to"]
+	_append_log(next, {
+		"type": "push",
+		"attacker_id": unit_id,
+		"target_id": target_id,
+		"from": plan["from"],
+		"to": plan["to"],
+	})
+	return next
 
 
 ## Починка клина: 1 AP, проверка mechanics (основной) + половина firearms (вторичный)
@@ -772,6 +846,8 @@ static func _shot_plan(
 		return {}
 	if bool(attacker.get("jammed", false)):
 		return {}
+	if is_engaged(state, attacker):
+		return {}
 	var weapon: Dictionary = weapon_def(state, String(attacker.get("weapon_id", "")))
 	if weapon.is_empty():
 		return {}
@@ -797,6 +873,46 @@ static func _shot_plan(
 		"ap_cost": ap_cost,
 		"cover_bonus": cover,
 	}
+
+
+## Проверка доступности толчка и клетки сдвига (без изменения состояния и без RNG).
+static func _push_plan(state: Dictionary, unit_id: String, target_id: String) -> Dictionary:
+	if not _can_act(state, unit_id):
+		return {}
+	var pusher: Dictionary = get_unit(state, unit_id)
+	if int(pusher.get("ap", 0)) < PUSH_AP_COST:
+		return {}
+	var target: Dictionary = _enemy_target(state, pusher, target_id)
+	if target.is_empty():
+		return {}
+	var from_cell: Vector2i = pusher.get("cell", GridCore.INVALID_CELL)
+	var target_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
+	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(target_cell):
+		return {}
+	var direction: Vector2i = target_cell - from_cell
+	if _grid_distance(from_cell, target_cell) != MELEE_RANGE:
+		return {}
+	var destination: Vector2i = target_cell
+	for _step in range(PUSH_DISTANCE):
+		destination += direction
+		if is_cell_blocked(state, destination):
+			return {}
+	return {"from": target_cell, "to": destination}
+
+
+## Словарь юнита по id или по переданному словарю (для is_engaged); иначе {}.
+static func _resolve_unit(state: Dictionary, unit: Variant) -> Dictionary:
+	if unit is String or unit is StringName:
+		return get_unit(state, String(unit))
+	if unit is Dictionary:
+		var unit_data: Dictionary = unit
+		var unit_id: String = String(unit_data.get("id", ""))
+		if not unit_id.is_empty():
+			var stored: Dictionary = get_unit(state, unit_id)
+			if not stored.is_empty():
+				return stored
+		return unit_data
+	return {}
 
 
 ## Живой враг-цель или {} (не сам атакующий, не союзник, не мёртвый).
