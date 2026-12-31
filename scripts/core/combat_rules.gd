@@ -1,10 +1,11 @@
 class_name CombatState
 extends RefCounted
-## Чистые правила боя T-008–T-011: очередь/AP/движение, LOS, укрытия, пути (AStarGrid2D),
+## Чистые правила боя T-008–T-012: очередь/AP/движение, LOS, укрытия, пути (AStarGrid2D),
 ## атаки, прицельный выстрел, ближний бой, клин и его починка, контакт (is_engaged),
-## толчок и автоатака при разрыве контакта.
-## Все функции возвращают новое состояние и не мутируют вход; RNG не используется —
-## проверки идут через переданный check_fn (в игре — Game.check).
+## толчок, автоатака при разрыве контакта и гранаты.
+## Все функции возвращают новое состояние и не мутируют вход; проверки идут через
+## переданный check_fn (в игре — Game.check), разброс гранаты — через переданный
+## параметром RandomNumberGenerator (в игре — Game.rng); глобальный RNG не используется.
 ## Клетки — Vector2i; препятствия — { cell, cover }.
 
 const GridCore := preload("res://scripts/core/grid_rules.gd")
@@ -31,6 +32,12 @@ const PUSH_DISTANCE: int = 1
 const PUSH_BASE_DIFFICULTY: int = 10
 const DODGE_BASE_DIFFICULTY: int = 10
 const AUTO_ATTACK_DAMAGE_DIVISOR: int = 2
+const GRENADE_AP_COST: int = 2
+const GRENADE_RANGE: int = 4
+const GRENADE_RADIUS: int = 1
+const GRENADE_DIFFICULTY: int = 12
+const GRENADE_BASE_DAMAGE: int = 6
+const GRENADE_DAMAGE_DIVISOR: int = 2
 
 const TEAM_PLAYER: String = "player"
 const TEAM_ENEMY: String = "enemy"
@@ -176,6 +183,7 @@ static func normalize_unit(data: Dictionary) -> Dictionary:
 		"weapon_id": String(data.get("weapon_id", "")),
 		"jammed": bool(data.get("jammed", false)),
 		"jammed_until_end": bool(data.get("jammed_until_end", false)),
+		"grenades": maxi(0, int(data.get("grenades", 0))),
 	}
 
 
@@ -700,6 +708,100 @@ static func resolve_push(
 	return next
 
 
+## Доступен ли бросок гранаты юнитом unit_id в клетку target_cell прямо сейчас
+## (без броска, RNG и расхода гранаты). Активный живой юнит, AP ≥ 2, есть гранаты,
+## цель в сетке, не препятствие и на манхэттенской дистанции 1..GRENADE_RANGE;
+## живые юниты в целевой клетке допустимы, LOS не требуется.
+static func can_throw_grenade(state: Dictionary, unit_id: String, target_cell: Vector2i) -> bool:
+	return not _grenade_plan(state, unit_id, target_cell).is_empty()
+
+
+## Клетки взрыва вокруг центра: сам центр и ортогональные соседи в пределах сетки
+## (радиус 1, манхэттенское расстояние); порядок — центр, С, В, Ю, З.
+static func grenade_blast_cells(center_cell: Vector2i) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	if not GridCore.in_bounds(center_cell):
+		return cells
+	cells.append(center_cell)
+	for offset in NEIGHBOR_OFFSETS:
+		var cell: Vector2i = center_cell + offset
+		if GridCore.in_bounds(cell):
+			cells.append(cell)
+	return cells
+
+
+## Возможные фактические клетки взрыва при провале для направлений NEIGHBOR_OFFSETS
+## (индекс 0..3 — С, В, Ю, З). Непроходимая клетка (вне сетки, препятствие или живой
+## юнит) оставляет гранату в target_cell.
+static func grenade_scatter_cells(state: Dictionary, target_cell: Vector2i) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	if not GridCore.in_bounds(target_cell):
+		return cells
+	for offset in NEIGHBOR_OFFSETS:
+		var candidate: Vector2i = target_cell + offset
+		if is_cell_blocked(state, candidate):
+			cells.append(target_cell)
+		else:
+			cells.append(candidate)
+	return cells
+
+
+## Бросок гранаты активным юнитом: 2 AP, дальность GRENADE_RANGE (4), радиус взрыва
+## GRENADE_RADIUS (1). Проверка throwing (основной) + половина explosives (вторичный)
+## против GRENADE_DIFFICULTY (12) через check_fn. Успех/крит. успех — эпицентр в
+## target_cell; провал — разброс на 1 клетку в направлении NEIGHBOR_OFFSETS[
+## rng.randi_range(0, 3)] (непроходимая клетка — остаётся в target_cell); крит. провал —
+## эпицентр в клетке бросившего. Урон в эпицентре GRENADE_BASE_DAMAGE (6) + floor(explosives / 2),
+## соседям — половина с округлением вниз; задевает всех живых юнитов, включая союзников
+## и бросавшего. Граната расходуется, AP списывается при любом исходе валидной попытки.
+## Без валидных check_fn и rng, при недопустимом действии или битом результате проверки —
+## равная копия состояния без вызова проверки/RNG. После урона — refresh_status.
+static func resolve_grenade(
+	state: Dictionary,
+	unit_id: String,
+	target_cell: Vector2i,
+	check_fn: Callable = Callable(),
+	rng: RandomNumberGenerator = null
+) -> Dictionary:
+	var next: Dictionary = state.duplicate(true)
+	var plan: Dictionary = _grenade_plan(state, unit_id, target_cell)
+	if plan.is_empty() or not check_fn.is_valid() or rng == null:
+		return next
+	var thrower: Dictionary = plan["thrower"]
+	var actor: Dictionary = _actor_for(thrower)
+	var difficulty: int = GRENADE_DIFFICULTY
+	var check: Dictionary = _run_check(
+		check_fn, actor, &"throwing", difficulty, &"explosives", 0
+	)
+	if check.is_empty():
+		return next
+	var outcome: int = int(check["outcome"])
+	var explosion: Dictionary = _grenade_impact(state, plan["from"], target_cell, outcome, rng)
+	var center: Vector2i = explosion["center"]
+	var scattered: bool = bool(explosion["scattered"])
+	var thrower_ref: Dictionary = _find_unit_ref(next, unit_id)
+	if thrower_ref.is_empty():
+		return next
+	thrower_ref["ap"] = maxi(0, int(thrower_ref.get("ap", 0)) - GRENADE_AP_COST)
+	thrower_ref["grenades"] = maxi(0, int(thrower_ref.get("grenades", 0)) - 1)
+	var full_damage: int = _grenade_full_damage(actor)
+	var hits: Array = _grenade_hits(next, center, full_damage)
+	_append_log(next, {
+		"type": "grenade",
+		"attacker_id": unit_id,
+		"target_cell": target_cell,
+		"difficulty": difficulty,
+		"die": int(check["die"]),
+		"total": int(check["total"]),
+		"outcome": outcome,
+		"scattered": scattered,
+		"center": center,
+		"damage": full_damage,
+		"hits": hits,
+	})
+	return refresh_status(next)
+
+
 ## Починка клина: 1 AP, проверка mechanics (основной) + половина firearms (вторичный)
 ## против сложности 12 через check_fn. Успех снимает клин; крит. успех возвращает 1 AP;
 ## провал обнуляет оставшиеся AP; крит. провал обнуляет AP и клинит до конца боя.
@@ -1048,6 +1150,73 @@ static func _push_plan(state: Dictionary, unit_id: String, target_id: String) ->
 		if is_cell_blocked(state, destination):
 			return {}
 	return {"from": target_cell, "to": destination}
+
+
+## Проверка доступности броска гранаты (без броска, RNG и изменения состояния).
+static func _grenade_plan(state: Dictionary, unit_id: String, target_cell: Vector2i) -> Dictionary:
+	if not _can_act(state, unit_id):
+		return {}
+	var thrower: Dictionary = get_unit(state, unit_id)
+	if int(thrower.get("ap", 0)) < GRENADE_AP_COST:
+		return {}
+	if int(thrower.get("grenades", 0)) <= 0:
+		return {}
+	var from_cell: Vector2i = thrower.get("cell", GridCore.INVALID_CELL)
+	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(target_cell):
+		return {}
+	var distance: int = _grid_distance(from_cell, target_cell)
+	if distance < 1 or distance > GRENADE_RANGE:
+		return {}
+	if not obstacle_at(state, target_cell).is_empty():
+		return {}
+	return {"thrower": thrower, "from": from_cell}
+
+
+## Фактический эпицентр гранаты: цель, клетка разброса (только провал) или бросавший (крит. провал).
+static func _grenade_impact(
+	state: Dictionary,
+	from_cell: Vector2i,
+	target_cell: Vector2i,
+	outcome: int,
+	rng: RandomNumberGenerator
+) -> Dictionary:
+	var center: Vector2i = target_cell
+	var scattered: bool = false
+	if outcome == SkillCheckCore.Outcome.FAILURE:
+		var scatter_cells: Array[Vector2i] = grenade_scatter_cells(state, target_cell)
+		center = scatter_cells[rng.randi_range(0, scatter_cells.size() - 1)]
+		scattered = center != target_cell
+	elif outcome == SkillCheckCore.Outcome.CRITICAL_FAILURE:
+		center = from_cell
+	return {"center": center, "scattered": scattered}
+
+
+## Полный урон гранаты в эпицентре: 6 + floor(explosives / 2).
+static func _grenade_full_damage(actor: Dictionary) -> int:
+	var explosives: int = CharacterCore.actor_value(actor, &"explosives")
+	return GRENADE_BASE_DAMAGE + floori(float(explosives) / float(GRENADE_DAMAGE_DIVISOR))
+
+
+## Нанести урон всем живым юнитам в радиусе GRENADE_RADIUS от эпицентра (мутирует next),
+## вернуть список попаданий в порядке turn_order.
+static func _grenade_hits(next: Dictionary, center: Vector2i, full_damage: int) -> Array:
+	var half_damage: int = floori(float(full_damage) / float(GRENADE_DAMAGE_DIVISOR))
+	var hits: Array = []
+	for other_id in turn_order(next):
+		var other: Dictionary = get_unit(next, other_id)
+		var other_cell: Vector2i = other.get("cell", GridCore.INVALID_CELL)
+		var distance: int = _grid_distance(other_cell, center)
+		if distance > GRENADE_RADIUS:
+			continue
+		var damage: int = full_damage if distance == 0 else half_damage
+		var hp_after: int = _apply_damage(next, other_id, damage)
+		hits.append({
+			"unit_id": other_id,
+			"cell": other_cell,
+			"damage": damage,
+			"hp": hp_after,
+		})
+	return hits
 
 
 ## Словарь юнита по id или по переданному словарю (для is_engaged); иначе {}.

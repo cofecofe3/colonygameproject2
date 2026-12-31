@@ -2198,6 +2198,672 @@ func test_disengage_auto_attack_uses_game_check_rng() -> void:
 	game.free()
 
 
+func test_grenade_normalization_availability_and_blast_helpers() -> void:
+	eq(CombatCore.GRENADE_AP_COST, 2, "граната стоит 2 AP")
+	eq(CombatCore.GRENADE_RANGE, 4, "дальность гранаты 4 клетки")
+	eq(CombatCore.GRENADE_RADIUS, 1, "радиус взрыва 1")
+	eq(CombatCore.GRENADE_DIFFICULTY, 12, "сложность броска гранаты 12")
+	eq(CombatCore.GRENADE_BASE_DAMAGE, 6, "базовый урон гранаты 6")
+	eq(
+		CombatCore.normalize_unit({"id": "u", "team": "player", "cell": Vector2i(1, 1)}).get("grenades", -1),
+		0,
+		"по умолчанию гранат 0"
+	)
+	eq(
+		CombatCore.normalize_unit({"id": "u", "team": "player", "cell": Vector2i(1, 1), "grenades": 3}).get("grenades", -1),
+		3,
+		"grenades читается из данных юнита"
+	)
+	eq(
+		CombatCore.normalize_unit({"id": "u", "team": "player", "cell": Vector2i(1, 1), "grenades": -2}).get("grenades", -1),
+		0,
+		"отрицательное число гранат нормализуется в 0"
+	)
+
+	var player: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 1)
+	var enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(4, 2), 8, "")
+	var state: Dictionary = _combat_state(player, enemy)
+	expect(CombatCore.can_throw_grenade(state, "player", Vector2i(2, 6)), "дистанция 4 — доступно")
+	expect(CombatCore.can_throw_grenade(state, "player", Vector2i(5, 3)), "манхэттенская дистанция 4 — доступно")
+	expect(not CombatCore.can_throw_grenade(state, "player", Vector2i(2, 7)), "дистанция 5 — недоступно")
+	expect(not CombatCore.can_throw_grenade(state, "player", Vector2i(2, 2)), "своя клетка — недоступно")
+	expect(not CombatCore.can_throw_grenade(state, "player", Vector2i(-1, 2)), "клетка вне сетки — недоступно")
+	expect(CombatCore.can_throw_grenade(state, "player", Vector2i(4, 2)), "клетка с живым врагом — допустимая цель")
+
+	var no_grenades: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 0)
+	var empty_state: Dictionary = _combat_state(no_grenades, enemy)
+	expect(not CombatCore.can_throw_grenade(empty_state, "player", Vector2i(4, 2)), "без гранат бросок недоступен")
+
+	var ally: Dictionary = _fighter("player_ally", "player", Vector2i(2, 4), 10, "")
+	var wall_state: Dictionary = CombatCore.create_state(
+		[player, ally, enemy],
+		[{"cell": Vector2i(3, 2), "cover": "full"}, {"cell": Vector2i(2, 5), "cover": "half"}],
+		_catalog()
+	)
+	expect(CombatCore.can_throw_grenade(wall_state, "player", Vector2i(4, 2)), "LOS не требуется: цель за full-препятствием доступна")
+	expect(CombatCore.can_throw_grenade(wall_state, "player", Vector2i(2, 4)), "клетка с союзником — допустимая цель")
+	expect(not CombatCore.can_throw_grenade(wall_state, "player", Vector2i(3, 2)), "клетка-препятствие — недопустимая цель")
+	expect(not CombatCore.can_throw_grenade(wall_state, "player", Vector2i(2, 5)), "half-препятствие — тоже недопустимая цель")
+
+	# Не в свой ход: враг с гранатой не может бросать на ходу игрока, игрок — на ходу врага.
+	var enemy_grenadier: Dictionary = _grenade_unit("enemy_1", "enemy", Vector2i(4, 2), 8, 1)
+	var turn_state: Dictionary = _combat_state(player, enemy_grenadier)
+	expect(not CombatCore.can_throw_grenade(turn_state, "enemy_1", Vector2i(2, 2)), "враг не может бросать в ход игрока")
+	var enemy_turn: Dictionary = CombatCore.end_turn(turn_state)
+	expect(CombatCore.can_throw_grenade(enemy_turn, "enemy_1", Vector2i(2, 2)), "враг может бросать в свой ход")
+	expect(not CombatCore.can_throw_grenade(enemy_turn, "player", Vector2i(3, 2)), "игрок не может бросать в ход врага")
+
+	# Мало AP (после перемещения осталось 1), терминальный статус, мёртвый/неизвестный юнит.
+	var moved: Dictionary = CombatCore.move_unit(state, "player", Vector2i(2, 3))
+	eq(CombatCore.get_unit(moved, "player").get("ap", -1), 1, "после перемещения осталось 1 AP")
+	expect(not CombatCore.can_throw_grenade(moved, "player", Vector2i(2, 5)), "при 1 AP граната недоступна")
+	expect(not CombatCore.can_throw_grenade(state, "missing", Vector2i(4, 2)), "неизвестный юнит — недоступно")
+	var dead_player: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 1)
+	dead_player["hp"] = 0
+	var defeat_state: Dictionary = CombatCore.create_state(
+		[dead_player, _fighter("enemy_1", "enemy", Vector2i(10, 10), 8, "")], [], _catalog()
+	)
+	expect(not CombatCore.can_throw_grenade(defeat_state, "player", Vector2i(4, 2)), "в поражении бросок недоступен")
+	var dead_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(4, 2), 8, "")
+	dead_enemy["hp"] = 0
+	var victory_state: Dictionary = CombatCore.create_state([player, dead_enemy], [], _catalog())
+	expect(not CombatCore.can_throw_grenade(victory_state, "player", Vector2i(4, 2)), "в победе бросок недоступен")
+
+	# В контакте и с заклиненным оружием граната доступна (запрет касается только firearms).
+	var engaged_state: Dictionary = CombatCore.create_state(
+		[player, _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")], [], _catalog()
+	)
+	expect(CombatCore.is_engaged(engaged_state, "player"), "враг вплотную — контакт")
+	expect(CombatCore.can_throw_grenade(engaged_state, "player", Vector2i(3, 2)), "в контакте граната доступна")
+	var jammed_unit: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 1)
+	jammed_unit["jammed"] = true
+	var jammed_state: Dictionary = _combat_state(jammed_unit, enemy)
+	expect(CombatCore.can_throw_grenade(jammed_state, "player", Vector2i(4, 2)), "клин оружия не мешает гранате")
+
+	eq(
+		CombatCore.grenade_blast_cells(Vector2i(5, 5)),
+		[Vector2i(5, 5), Vector2i(5, 4), Vector2i(6, 5), Vector2i(5, 6), Vector2i(4, 5)] as Array[Vector2i],
+		"клетки взрыва: центр и соседи С, В, Ю, З"
+	)
+	eq(
+		CombatCore.grenade_blast_cells(Vector2i(0, 0)),
+		[Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1)] as Array[Vector2i],
+		"у края сетки только клетки в границах"
+	)
+	eq(CombatCore.grenade_blast_cells(Vector2i(-1, 0)), [] as Array[Vector2i], "вне сетки — пусто")
+
+	eq(
+		CombatCore.grenade_scatter_cells(state, Vector2i(5, 5)),
+		[Vector2i(5, 4), Vector2i(6, 5), Vector2i(5, 6), Vector2i(4, 5)] as Array[Vector2i],
+		"порядок разброса С, В, Ю, З"
+	)
+	var scatter_blockers: Dictionary = CombatCore.create_state(
+		[
+			player,
+			_fighter("enemy_1", "enemy", Vector2i(5, 6), 8, ""),
+			_fighter("enemy_2", "enemy", Vector2i(10, 10), 8, ""),
+		],
+		[{"cell": Vector2i(6, 5), "cover": "full"}],
+		_catalog()
+	)
+	eq(
+		CombatCore.grenade_scatter_cells(scatter_blockers, Vector2i(5, 5)),
+		[Vector2i(5, 4), Vector2i(5, 5), Vector2i(5, 5), Vector2i(4, 5)] as Array[Vector2i],
+		"препятствие и живой юнит оставляют гранату на месте"
+	)
+	eq(
+		CombatCore.grenade_scatter_cells(scatter_blockers, Vector2i(0, 0)),
+		[Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(0, 0)] as Array[Vector2i],
+		"выход за край сетки оставляет гранату на месте"
+	)
+	eq(CombatCore.grenade_scatter_cells(scatter_blockers, Vector2i(-1, 0)), [] as Array[Vector2i], "вне сетки — пусто")
+	var dead_blocker: Dictionary = _fighter("enemy_1", "enemy", Vector2i(6, 5), 8, "")
+	dead_blocker["hp"] = 0
+	var dead_scatter_state: Dictionary = CombatCore.create_state(
+		[player, dead_blocker, _fighter("enemy_2", "enemy", Vector2i(10, 10), 8, "")], [], _catalog()
+	)
+	eq(
+		CombatCore.grenade_scatter_cells(dead_scatter_state, Vector2i(5, 5))[1],
+		Vector2i(6, 5),
+		"мёртвый юнит не блокирует клетку разброса"
+	)
+
+
+func test_grenade_success_crit_success_damage_friendly_fire_and_log() -> void:
+	var thrower: Dictionary = _grenade_unit(
+		"player", "player", Vector2i(2, 2), 14, 2, {"throwing": 2, "explosives": 2}
+	)
+	var ally: Dictionary = _fighter("player_ally", "player", Vector2i(3, 2), 10, "")
+	var enemy_core: Dictionary = _fighter("enemy_1", "enemy", Vector2i(4, 2), 20, "")
+	var enemy_north: Dictionary = _fighter("enemy_2", "enemy", Vector2i(4, 1), 20, "")
+	var enemy_south: Dictionary = _fighter("enemy_3", "enemy", Vector2i(4, 3), 20, "")
+	var enemy_far: Dictionary = _fighter("enemy_4", "enemy", Vector2i(6, 2), 20, "")
+	var state: Dictionary = CombatCore.create_state(
+		[thrower, ally, enemy_core, enemy_north, enemy_south, enemy_far], [], _catalog()
+	)
+	eq(CombatCore.get_unit(state, "player").get("grenades", -1), 2, "гранаты попали в состояние")
+
+	var recorded: Dictionary = {}
+	var inner: Callable = _checker_for_dice([10])
+	var check_fn: Callable = func(
+		actor: Dictionary,
+		primary: StringName,
+		difficulty: int,
+		secondary: StringName,
+		extra_modifier: int
+	) -> Dictionary:
+		recorded["actor"] = actor.duplicate(true)
+		recorded["primary"] = primary
+		recorded["secondary"] = secondary
+		recorded["difficulty"] = difficulty
+		recorded["extra_modifier"] = extra_modifier
+		return inner.call(actor, primary, difficulty, secondary, extra_modifier)
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 12345
+	var rng_before: int = rng.state
+	var result: Dictionary = CombatCore.resolve_grenade(state, "player", Vector2i(4, 2), check_fn, rng)
+	eq(rng.state, rng_before, "успех не трогает RNG разброса")
+	eq(recorded.get("primary", &""), &"throwing", "основная проверка — throwing")
+	eq(recorded.get("secondary", &""), &"explosives", "вторичная проверка — explosives")
+	eq(recorded.get("difficulty", 0), 12, "сложность броска гранаты 12")
+	eq(recorded.get("extra_modifier", 1), 0, "ситуативный модификатор 0")
+	eq((recorded.get("actor", {}) as Dictionary).get("skills", {}), {"throwing": 2, "explosives": 2}, "в проверку передан актор с навыками")
+
+	eq(CombatCore.get_unit(result, "enemy_1").get("hp", -1), 13, "эпицентр: 6 + floor(2 / 2) = 7 урона")
+	eq(CombatCore.get_unit(result, "enemy_2").get("hp", -1), 17, "сосед: floor(7 / 2) = 3 урона")
+	eq(CombatCore.get_unit(result, "enemy_3").get("hp", -1), 17, "второй сосед: 3 урона")
+	eq(CombatCore.get_unit(result, "player_ally").get("hp", -1), 7, "союзник в радиусе получает половину урона")
+	eq(CombatCore.get_unit(result, "enemy_4").get("hp", -1), 20, "дистанция 2 не задета")
+	eq(CombatCore.get_unit(result, "player").get("hp", -1), 14, "бросавший на дистанции 2 не задет")
+	eq(CombatCore.get_unit(result, "player").get("ap", -1), 0, "бросок тратит 2 AP")
+	eq(CombatCore.get_unit(result, "player").get("grenades", -1), 1, "граната расходуется")
+	eq(CombatCore.get_unit(result, "player").get("jammed", false), false, "граната не клинит оружие")
+	eq(result.get("active_unit_id", ""), "player", "ход остаётся у игрока")
+	eq(result.get("status", ""), CombatCore.STATUS_ONGOING, "бой продолжается")
+
+	var entry: Dictionary = _last_log(result)
+	eq(entry.get("type", ""), "grenade", "тип записи — grenade")
+	eq(entry.get("attacker_id", ""), "player", "в журнале бросавший")
+	eq(entry.get("target_cell", Vector2i(-1, -1)), Vector2i(4, 2), "в журнале целевая клетка")
+	eq(entry.get("center", Vector2i(-1, -1)), Vector2i(4, 2), "успех: эпицентр в целевой клетке")
+	eq(entry.get("scattered", true), false, "успех: scattered=false")
+	eq(entry.get("difficulty", 0), 12, "в журнале сложность 12")
+	eq(entry.get("die", 0), 10, "в журнале бросок d20")
+	eq(entry.get("total", 0), 13, "итог 10 + throwing 2 + floor(explosives 2 / 2) = 13")
+	eq(entry.get("outcome", -1), SkillCore.Outcome.SUCCESS, "исход success")
+	eq(entry.get("damage", 0), 7, "в журнале полный урон эпицентра")
+	var hits: Array = entry.get("hits", [])
+	eq(hits.size(), 4, "в радиусе 1 оказались 4 юнита")
+	eq((hits[0] as Dictionary).get("unit_id", ""), "player_ally", "порядок hits: союзник-игрок первым")
+	eq((hits[0] as Dictionary).get("cell", Vector2i(-1, -1)), Vector2i(3, 2), "клетка союзника в hits")
+	eq((hits[0] as Dictionary).get("damage", 0), 3, "урон союзника 3")
+	eq((hits[0] as Dictionary).get("hp", -1), 7, "HP союзника после взрыва")
+	eq((hits[1] as Dictionary).get("unit_id", ""), "enemy_1", "затем враг enemy_1")
+	eq((hits[1] as Dictionary).get("damage", 0), 7, "урон эпицентра 7")
+	eq((hits[1] as Dictionary).get("hp", -1), 13, "HP цели после взрыва")
+	eq((hits[2] as Dictionary).get("unit_id", ""), "enemy_2", "враги по возрастанию id")
+	eq((hits[3] as Dictionary).get("unit_id", ""), "enemy_3", "враги по возрастанию id")
+	eq((state.get("log", []) as Array).size(), 0, "журнал входа не изменился")
+	eq(CombatCore.get_unit(state, "enemy_1").get("hp", -1), 20, "HP входа не изменилось")
+	eq(CombatCore.get_unit(state, "player").get("grenades", -1), 2, "гранаты входа не изменились")
+
+	# Крит. успех: та же целевая клетка и тот же урон (без удвоения), RNG не расходуется.
+	var crit_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	crit_rng.seed = 999
+	var crit_before: int = crit_rng.state
+	var crit: Dictionary = CombatCore.resolve_grenade(state, "player", Vector2i(4, 2), _checker_for_dice([20]), crit_rng)
+	var crit_entry: Dictionary = _last_log(crit)
+	eq(crit_entry.get("outcome", -1), SkillCore.Outcome.CRITICAL_SUCCESS, "натуральная 20 — крит. успех")
+	eq(crit_entry.get("center", Vector2i(-1, -1)), Vector2i(4, 2), "крит. успех падает в цель")
+	eq(crit_entry.get("scattered", true), false, "крит. успех не разбрасывает")
+	eq(crit_entry.get("damage", 0), 7, "крит. успех не удваивает урон гранаты")
+	eq(CombatCore.get_unit(crit, "enemy_1").get("hp", -1), 13, "урон крит. успеха как у успеха")
+	eq(crit_rng.state, crit_before, "крит. успех не трогает RNG")
+
+	# Формула урона: 6 + floor(explosives / 2); соседям — половина вниз.
+	var formula_cases: Array = [
+		[0, 6, 3], [1, 6, 3], [2, 7, 3], [3, 7, 3], [4, 8, 4], [5, 8, 4], [6, 9, 4],
+	]
+	for row in formula_cases:
+		var explosives: int = int(row[0])
+		var expected_full: int = int(row[1])
+		var expected_half: int = int(row[2])
+		var expert: Dictionary = _grenade_unit(
+			"player", "player", Vector2i(2, 2), 14, 1, {"throwing": 0, "explosives": explosives}
+		)
+		var core_target: Dictionary = _fighter("enemy_1", "enemy", Vector2i(4, 2), 30, "")
+		var neighbor: Dictionary = _fighter("enemy_2", "enemy", Vector2i(5, 2), 30, "")
+		var formula_state: Dictionary = CombatCore.create_state([expert, core_target, neighbor], [], _catalog())
+		var formula_result: Dictionary = CombatCore.resolve_grenade(
+			formula_state, "player", Vector2i(4, 2), _checker_for_dice([20]), rng
+		)
+		eq(_last_log(formula_result).get("damage", 0), expected_full, "explosives %d: урон эпицентра %d" % [explosives, expected_full])
+		eq(CombatCore.get_unit(formula_result, "enemy_1").get("hp", -1), 30 - expected_full, "explosives %d: HP эпицентра" % explosives)
+		eq(CombatCore.get_unit(formula_result, "enemy_2").get("hp", -1), 30 - expected_half, "explosives %d: HP соседа" % explosives)
+
+
+func test_grenade_failure_scatters_one_cell_using_rng_direction_order() -> void:
+	var offsets: Array[Vector2i] = [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+	var outer_ids: Array[String] = ["enemy_2", "enemy_3", "enemy_4", "enemy_5"]
+	var target_cell := Vector2i(5, 2)
+	for index in range(4):
+		var thrower: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 1)
+		var enemy_target: Dictionary = _fighter("enemy_1", "enemy", target_cell, 20, "")
+		# Внешние юниты стоят на шаг дальше возможных клеток разброса (не блокируют их).
+		var outer_cells: Array[Vector2i] = [
+			Vector2i(5, 0), Vector2i(7, 2), Vector2i(5, 4), Vector2i(3, 2),
+		]
+		var units: Array = [thrower, enemy_target]
+		for outer_index in range(4):
+			units.append(_fighter(outer_ids[outer_index], "enemy", outer_cells[outer_index], 20, ""))
+		var state: Dictionary = CombatCore.create_state(units, [], _catalog())
+		var seed_value: int = _seed_for_scatter(index)
+		var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		rng.seed = seed_value
+		var probe: RandomNumberGenerator = RandomNumberGenerator.new()
+		probe.seed = seed_value
+		eq(probe.randi_range(0, 3), index, "seed соответствует индексу направления %d" % index)
+		var result: Dictionary = CombatCore.resolve_grenade(
+			state, "player", target_cell, _checker_for_dice([5]), rng
+		)
+		eq(rng.state, probe.state, "провал расходует ровно одно значение RNG")
+		var expected_center: Vector2i = target_cell + offsets[index]
+		var entry: Dictionary = _last_log(result)
+		eq(entry.get("type", ""), "grenade", "запись grenade")
+		eq(entry.get("outcome", -1), SkillCore.Outcome.FAILURE, "d20 5 — провал броска")
+		eq(entry.get("die", 0), 5, "в журнале бросок 5")
+		eq(entry.get("total", 0), 5, "итог 5 без навыков")
+		eq(entry.get("target_cell", Vector2i(-1, -1)), target_cell, "целевая клетка сохранена в журнале")
+		eq(entry.get("center", Vector2i(-1, -1)), expected_center, "направление %d: эпицентр на соседней клетке" % index)
+		eq(entry.get("scattered", false), true, "направление %d: scattered=true" % index)
+		eq(entry.get("damage", 0), 6, "полный урон 6 при explosives 0")
+		# Клетка разброса свободна, поэтому полный урон никому не достаётся:
+		# цель в исходной клетке и внешний юнит со стороны разброса — соседи эпицентра (3 урона).
+		eq(
+			(entry.get("hits", []) as Array).size(),
+			2,
+			"направление %d: задеты цель и внешний юнит со стороны разброса" % index
+		)
+		eq(CombatCore.get_unit(result, "enemy_1").get("hp", -1), 17, "направление %d: цель получает половину 3" % index)
+		eq(
+			CombatCore.get_unit(result, outer_ids[index]).get("hp", -1),
+			17,
+			"направление %d: юнит со стороны разброса получает половину 3" % index
+		)
+		for other_index in range(4):
+			if other_index == index:
+				continue
+			eq(
+				CombatCore.get_unit(result, outer_ids[other_index]).get("hp", -1),
+				20,
+				"направление %d: юнит %s вне радиуса" % [index, outer_ids[other_index]]
+			)
+		eq(CombatCore.get_unit(result, "player").get("ap", -1), 0, "провал тоже тратит 2 AP")
+		eq(CombatCore.get_unit(result, "player").get("grenades", -1), 0, "провал расходует гранату")
+		eq((result.get("log", []) as Array).size(), 1, "одна запись grenade")
+
+	# Заблокированное направление: препятствие — граната остаётся в целевой клетке.
+	var blocked_thrower: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 1)
+	var blocked_state: Dictionary = CombatCore.create_state(
+		[blocked_thrower, _fighter("enemy_1", "enemy", Vector2i(5, 2), 20, ""),
+		_fighter("enemy_2", "enemy", Vector2i(10, 10), 20, "")],
+		[{"cell": Vector2i(5, 1), "cover": "full"}],
+		_catalog()
+	)
+	var blocked_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	blocked_rng.seed = _seed_for_scatter(0)
+	var blocked: Dictionary = CombatCore.resolve_grenade(
+		blocked_state, "player", Vector2i(5, 2), _checker_for_dice([5]), blocked_rng
+	)
+	var blocked_entry: Dictionary = _last_log(blocked)
+	eq(blocked_entry.get("center", Vector2i(-1, -1)), Vector2i(5, 2), "препятствие: граната остаётся в цели")
+	eq(blocked_entry.get("scattered", true), false, "препятствие: scattered=false")
+	eq(CombatCore.get_unit(blocked, "enemy_1").get("hp", -1), 14, "препятствие: цель в эпицентре получает 6")
+	eq(CombatCore.get_unit(blocked, "enemy_2").get("hp", -1), 20, "препятствие: дальний враг не задет")
+
+	# Заблокированное направление: живой юнит — граната остаётся в целевой клетке.
+	var unit_block_state: Dictionary = CombatCore.create_state(
+		[
+			blocked_thrower,
+			_fighter("enemy_1", "enemy", Vector2i(5, 2), 20, ""),
+			_fighter("enemy_2", "enemy", Vector2i(6, 2), 20, ""),
+		],
+		[],
+		_catalog()
+	)
+	var unit_block_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	unit_block_rng.seed = _seed_for_scatter(1)
+	var unit_blocked: Dictionary = CombatCore.resolve_grenade(
+		unit_block_state, "player", Vector2i(5, 2), _checker_for_dice([5]), unit_block_rng
+	)
+	eq(_last_log(unit_blocked).get("center", Vector2i(-1, -1)), Vector2i(5, 2), "живой юнит блокирует разброс")
+	eq(_last_log(unit_blocked).get("scattered", true), false, "живой юнит: scattered=false")
+	eq(CombatCore.get_unit(unit_blocked, "enemy_1").get("hp", -1), 14, "эпицентр остался в цели")
+	eq(CombatCore.get_unit(unit_blocked, "enemy_2").get("hp", -1), 17, "юнит-блокер — сосед, получает 3")
+
+	# Край сетки: разброс за границу — граната остаётся на месте.
+	var edge_thrower: Dictionary = _grenade_unit("player", "player", Vector2i(8, 2), 14, 1)
+	var edge_state: Dictionary = CombatCore.create_state(
+		[edge_thrower, _fighter("enemy_1", "enemy", Vector2i(11, 2), 20, "")], [], _catalog()
+	)
+	var edge_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	edge_rng.seed = _seed_for_scatter(1)
+	var edge_result: Dictionary = CombatCore.resolve_grenade(
+		edge_state, "player", Vector2i(11, 2), _checker_for_dice([5]), edge_rng
+	)
+	eq(_last_log(edge_result).get("center", Vector2i(-1, -1)), Vector2i(11, 2), "край сетки: граната остаётся в цели")
+	eq(_last_log(edge_result).get("scattered", true), false, "край сетки: scattered=false")
+	eq(CombatCore.get_unit(edge_result, "enemy_1").get("hp", -1), 14, "край сетки: цель получает полный урон")
+
+	# Мёртвый юнит не блокирует разброс.
+	var corpse: Dictionary = _fighter("enemy_2", "enemy", Vector2i(5, 1), 8, "")
+	corpse["hp"] = 0
+	var corpse_state: Dictionary = CombatCore.create_state(
+		[blocked_thrower, _fighter("enemy_1", "enemy", Vector2i(5, 2), 20, ""), corpse],
+		[],
+		_catalog()
+	)
+	var corpse_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	corpse_rng.seed = _seed_for_scatter(0)
+	var corpse_result: Dictionary = CombatCore.resolve_grenade(
+		corpse_state, "player", Vector2i(5, 2), _checker_for_dice([5]), corpse_rng
+	)
+	eq(_last_log(corpse_result).get("center", Vector2i(-1, -1)), Vector2i(5, 1), "мёртвый юнит не блокирует разброс")
+	eq(_last_log(corpse_result).get("scattered", false), true, "разброс на клетку с трупом")
+	for hit_value in _last_log(corpse_result).get("hits", []):
+		expect(
+			String((hit_value as Dictionary).get("unit_id", "")) != "enemy_2",
+			"мёртвый юнит не получает урон"
+		)
+
+
+func test_grenade_crit_failure_explodes_in_hand_and_refresh_status() -> void:
+	var thrower: Dictionary = _grenade_unit(
+		"player", "player", Vector2i(2, 2), 14, 2, {"throwing": 2, "explosives": 2}
+	)
+	var ally: Dictionary = _fighter("player_ally", "player", Vector2i(3, 2), 10, "")
+	var enemy_adj: Dictionary = _fighter("enemy_1", "enemy", Vector2i(1, 2), 20, "")
+	var enemy_target: Dictionary = _fighter("enemy_2", "enemy", Vector2i(5, 2), 20, "")
+	var enemy_far: Dictionary = _fighter("enemy_3", "enemy", Vector2i(10, 10), 20, "")
+	var state: Dictionary = CombatCore.create_state(
+		[thrower, ally, enemy_adj, enemy_target, enemy_far], [], _catalog()
+	)
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 777
+	var before: int = rng.state
+	var result: Dictionary = CombatCore.resolve_grenade(
+		state, "player", Vector2i(5, 2), _checker_for_dice([1]), rng
+	)
+	eq(rng.state, before, "крит. провал не трогает RNG разброса")
+	var entry: Dictionary = _last_log(result)
+	eq(entry.get("outcome", -1), SkillCore.Outcome.CRITICAL_FAILURE, "натуральная 1 — крит. провал")
+	eq(entry.get("center", Vector2i(-1, -1)), Vector2i(2, 2), "взрыв в руке: эпицентр в клетке бросившего")
+	eq(entry.get("target_cell", Vector2i(-1, -1)), Vector2i(5, 2), "целевая клетка сохранена в журнале")
+	eq(entry.get("scattered", true), false, "взрыв в руке не считается разбросом")
+	eq(entry.get("damage", 0), 7, "урон в руке: 6 + floor(explosives 2 / 2) = 7")
+	eq(CombatCore.get_unit(result, "player").get("hp", -1), 7, "бросавший получает полный урон")
+	eq(CombatCore.get_unit(result, "player_ally").get("hp", -1), 7, "союзник рядом получает половину 3")
+	eq(CombatCore.get_unit(result, "enemy_1").get("hp", -1), 17, "враг рядом получает половину 3")
+	eq(CombatCore.get_unit(result, "enemy_2").get("hp", -1), 20, "цель вдалеке не задета")
+	eq(CombatCore.get_unit(result, "enemy_3").get("hp", -1), 20, "дальний враг не задет")
+	eq(CombatCore.get_unit(result, "player").get("ap", -1), 0, "крит. провал тратит 2 AP")
+	eq(CombatCore.get_unit(result, "player").get("grenades", -1), 1, "граната расходуется при крит. провале")
+	var hits: Array = entry.get("hits", [])
+	eq(hits.size(), 3, "в руке задеты трое")
+	eq((hits[0] as Dictionary).get("unit_id", ""), "player", "в hits бросавший первым")
+	eq((hits[0] as Dictionary).get("damage", 0), 7, "бросавший получает 7")
+	eq((hits[1] as Dictionary).get("unit_id", ""), "player_ally", "затем союзник")
+	eq((hits[2] as Dictionary).get("unit_id", ""), "enemy_1", "затем враг по id")
+
+	# Смерть бросавшего от своей гранаты — поражение (refresh_status).
+	var frail: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 7, 1, {"explosives": 2})
+	var far_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(10, 10), 8, "")
+	var frail_state: Dictionary = _combat_state(frail, far_enemy)
+	var defeat: Dictionary = CombatCore.resolve_grenade(
+		frail_state, "player", Vector2i(4, 2), _checker_for_dice([1]), rng
+	)
+	eq(CombatCore.get_unit(defeat, "player").get("hp", -1), 0, "HP не уходит в минус")
+	eq(defeat.get("status", ""), CombatCore.STATUS_DEFEAT, "смерть игрока — поражение")
+	eq(CombatCore.active_unit_id(defeat), "", "в поражении активного юнита нет")
+
+	# Смерть последнего врага от собственной гранаты — победа; правило симметрично.
+	var enemy_thrower: Dictionary = _grenade_unit(
+		"enemy_1", "enemy", Vector2i(4, 2), 7, 1, {"explosives": 2}
+	)
+	var player_far: Dictionary = _fighter("player", "player", Vector2i(10, 10), 14, "")
+	var enemy_state: Dictionary = _combat_state(player_far, enemy_thrower)
+	var enemy_turn: Dictionary = CombatCore.end_turn(enemy_state)
+	eq(CombatCore.active_unit_id(enemy_turn), "enemy_1", "ход перешёл врагу")
+	var victory: Dictionary = CombatCore.resolve_grenade(
+		enemy_turn, "enemy_1", Vector2i(6, 2), _checker_for_dice([1]), rng
+	)
+	eq(CombatCore.get_unit(victory, "enemy_1").get("hp", -1), 0, "враг погиб от своей гранаты")
+	eq(victory.get("status", ""), CombatCore.STATUS_VICTORY, "гибель всех врагов — победа")
+	eq(CombatCore.get_unit(victory, "enemy_1").get("grenades", -1), 0, "враг израсходовал гранату")
+
+	# Успешная граната врага по игроку — поражение; расход гранаты и AP врага.
+	var enemy_thrower_ok: Dictionary = _grenade_unit("enemy_1", "enemy", Vector2i(4, 2), 8, 1)
+	var fragile_player: Dictionary = _fighter("player", "player", Vector2i(6, 2), 4, "")
+	var e_state: Dictionary = _combat_state(fragile_player, enemy_thrower_ok)
+	var e_turn: Dictionary = CombatCore.end_turn(e_state)
+	var e_result: Dictionary = CombatCore.resolve_grenade(
+		e_turn, "enemy_1", Vector2i(6, 2), _checker_for_dice([20]), rng
+	)
+	eq(_last_log(e_result).get("outcome", -1), SkillCore.Outcome.CRITICAL_SUCCESS, "враг бросил гранату успешно")
+	eq(CombatCore.get_unit(e_result, "player").get("hp", -1), 0, "граната врага убивает игрока (6 урона)")
+	eq(e_result.get("status", ""), CombatCore.STATUS_DEFEAT, "поражение игрока после гранаты врага")
+	eq(CombatCore.get_unit(e_result, "enemy_1").get("ap", -1), 0, "враг потратил 2 AP")
+	eq(CombatCore.get_unit(e_result, "enemy_1").get("grenades", -1), 0, "враг потратил гранату")
+
+	# lucky/unlucky действуют на бросок гранаты через check_fn по общим правилам §7.
+	var lucky_thrower: Dictionary = _grenade_unit(
+		"player", "player", Vector2i(2, 2), 14, 1, {"throwing": 10, "explosives": 0}, ["lucky"]
+	)
+	var lucky_far_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(10, 10), 8, "")
+	var lucky_state: Dictionary = _combat_state(lucky_thrower, lucky_far_enemy)
+	var lucky_result: Dictionary = CombatCore.resolve_grenade(
+		lucky_state, "player", Vector2i(4, 2), _checker_for_dice([1]), rng
+	)
+	eq(_last_log(lucky_result).get("outcome", -1), SkillCore.Outcome.SUCCESS, "lucky: натуральная 1 не крит. провал, 1 + 10 + 1 = 12 — успех")
+	eq(_last_log(lucky_result).get("center", Vector2i(-1, -1)), Vector2i(4, 2), "lucky: граната падает в цель")
+	var unlucky_thrower: Dictionary = _grenade_unit(
+		"player", "player", Vector2i(2, 2), 14, 1, {"throwing": 0, "explosives": 0}, ["unlucky"]
+	)
+	var unlucky_state: Dictionary = _combat_state(unlucky_thrower, lucky_far_enemy)
+	var unlucky_result: Dictionary = CombatCore.resolve_grenade(
+		unlucky_state, "player", Vector2i(4, 2), _checker_for_dice([2]), rng
+	)
+	eq(_last_log(unlucky_result).get("outcome", -1), SkillCore.Outcome.CRITICAL_FAILURE, "unlucky: натуральная 2 — крит. провал")
+	eq(_last_log(unlucky_result).get("center", Vector2i(-1, -1)), Vector2i(2, 2), "unlucky: взрыв в руке")
+	eq(CombatCore.get_unit(unlucky_result, "player").get("hp", -1), 8, "unlucky: бросавший получает 6 урона")
+
+
+func test_grenade_uses_game_check_and_game_rng_without_consuming_on_invalid() -> void:
+	var thrower: Dictionary = _grenade_unit("player", "player", Vector2i(2, 2), 14, 1)
+	var enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(5, 2), 20, "")
+	var state: Dictionary = CombatCore.create_state([thrower, enemy], [], _catalog())
+
+	var seed_value: int = _seed_for_grenade_failure(5, 2)
+	expect(seed_value > 0, "найден seed для d20 5 и разброса на юг")
+	var game: Variant = GameScript.new()
+	game.start_run(seed_value)
+	var game_rng: RandomNumberGenerator = game.get("rng")
+
+	# Отклонённые броски не вызывают проверку и не расходуют Game.rng.
+	var rng_before: int = game_rng.state
+	var self_target: Dictionary = CombatCore.resolve_grenade(
+		state, "player", Vector2i(2, 2), Callable(game, "check"), game_rng
+	)
+	eq(self_target, state, "бросок в свою клетку отклонён")
+	eq(game_rng.state, rng_before, "отклонённый бросок не тронул Game.rng")
+	var out_of_range: Dictionary = CombatCore.resolve_grenade(
+		state, "player", Vector2i(2, 7), Callable(game, "check"), game_rng
+	)
+	eq(out_of_range, state, "цель вне дальности отклонена")
+	eq(game_rng.state, rng_before, "цель вне дальности не тронула Game.rng")
+
+	# Валидный провал через Game.check: d20 5 из Game.rng, затем разброс на юг (индекс 2).
+	var result: Dictionary = CombatCore.resolve_grenade(
+		state, "player", Vector2i(5, 2), Callable(game, "check"), game_rng
+	)
+	var entry: Dictionary = _last_log(result)
+	eq(entry.get("type", ""), "grenade", "через Game.check пишется grenade")
+	eq(entry.get("die", 0), 5, "первый бросок Game.rng — d20 5")
+	eq(entry.get("outcome", -1), SkillCore.Outcome.FAILURE, "провал проверки Game.check")
+	eq(entry.get("center", Vector2i(-1, -1)), Vector2i(5, 3), "разброс на юг из Game.rng")
+	eq(entry.get("scattered", false), true, "граната разбросана")
+	eq(CombatCore.get_unit(result, "enemy_1").get("hp", -1), 17, "цель в соседней клетке получает половину 3")
+	eq(CombatCore.get_unit(result, "player").get("ap", -1), 0, "2 AP списаны")
+	eq(CombatCore.get_unit(result, "player").get("grenades", -1), 0, "граната израсходована")
+	eq((result.get("log", []) as Array).size(), 1, "одна запись grenade")
+	game.free()
+
+	# Без check_fn или rng — no-op, проверка не вызывается.
+	var check: Dictionary = _counting_checker()
+	eq(CombatCore.resolve_grenade(state, "player", Vector2i(5, 2)), state, "без check_fn и rng — no-op")
+	eq(CombatCore.resolve_grenade(state, "player", Vector2i(5, 2), check["fn"]), state, "без rng — no-op")
+	eq((check["box"] as Dictionary)["calls"], 0, "без rng проверка не вызывается")
+	var fixed_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	fixed_rng.seed = 1
+	eq(CombatCore.resolve_grenade(state, "player", Vector2i(5, 2), Callable(), fixed_rng), state, "без check_fn — no-op")
+
+	# Битый результат проверки — no-op без расхода гранаты, AP и RNG.
+	var malformed: Callable = func(
+		_actor: Dictionary,
+		_primary: StringName,
+		_difficulty: int,
+		_secondary: StringName,
+		_extra_modifier: int
+	) -> Dictionary:
+		return {}
+	var malformed_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	malformed_rng.seed = 42
+	var malformed_before: int = malformed_rng.state
+	var rejected: Dictionary = CombatCore.resolve_grenade(
+		state, "player", Vector2i(5, 2), malformed, malformed_rng
+	)
+	eq(rejected, state, "битая проверка — равная копия состояния")
+	eq(malformed_rng.state, malformed_before, "битая проверка не тронула RNG")
+	var bad_outcome: Callable = func(
+		_actor: Dictionary,
+		_primary: StringName,
+		_difficulty: int,
+		_secondary: StringName,
+		_extra_modifier: int
+	) -> Dictionary:
+		return {"outcome": 99, "die": 10, "total": 10}
+	var bad_outcome_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	bad_outcome_rng.seed = 43
+	var bad_outcome_before: int = bad_outcome_rng.state
+	eq(
+		CombatCore.resolve_grenade(state, "player", Vector2i(5, 2), bad_outcome, bad_outcome_rng),
+		state,
+		"некорректный outcome — равная копия состояния"
+	)
+	eq(bad_outcome_rng.state, bad_outcome_before, "некорректный outcome не тронул RNG")
+
+	# Мало AP, нет гранат и цель-препятствие — no-op без вызова проверки и RNG.
+	var moved_state: Dictionary = CombatCore.move_unit(state, "player", Vector2i(2, 3))
+	var moved_check: Dictionary = _counting_checker()
+	var moved_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	moved_rng.seed = 44
+	var moved_before: int = moved_rng.state
+	eq(
+		CombatCore.resolve_grenade(moved_state, "player", Vector2i(5, 2), moved_check["fn"], moved_rng),
+		moved_state,
+		"при 1 AP бросок — no-op"
+	)
+	eq((moved_check["box"] as Dictionary)["calls"], 0, "при 1 AP проверка не вызывается")
+	eq(moved_rng.state, moved_before, "при 1 AP RNG не расходуется")
+	var no_grenades_state: Dictionary = CombatCore.create_state(
+		[_grenade_unit("player", "player", Vector2i(2, 2), 14, 0), enemy], [], _catalog()
+	)
+	var no_grenades_check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_grenade(
+			no_grenades_state, "player", Vector2i(5, 2), no_grenades_check["fn"], moved_rng
+		),
+		no_grenades_state,
+		"без гранат бросок — no-op"
+	)
+	eq((no_grenades_check["box"] as Dictionary)["calls"], 0, "без гранат проверка не вызывается")
+	eq(moved_rng.state, moved_before, "без гранат RNG не расходуется")
+	var obstacle_state: Dictionary = CombatCore.create_state(
+		[thrower, enemy], [{"cell": Vector2i(4, 2), "cover": "full"}], _catalog()
+	)
+	var obstacle_check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_grenade(
+			obstacle_state, "player", Vector2i(4, 2), obstacle_check["fn"], moved_rng
+		),
+		obstacle_state,
+		"цель-препятствие — no-op"
+	)
+	eq((obstacle_check["box"] as Dictionary)["calls"], 0, "цель-препятствие: проверка не вызывается")
+	eq(moved_rng.state, moved_before, "цель-препятствие не тронула RNG")
+
+	# Не в свой ход и в терминальном статусе проверка не вызывается.
+	var enemy_turn: Dictionary = CombatCore.end_turn(state)
+	var turn_check: Dictionary = _counting_checker()
+	var enemy_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	enemy_rng.seed = 9
+	eq(
+		CombatCore.resolve_grenade(enemy_turn, "player", Vector2i(5, 2), turn_check["fn"], enemy_rng),
+		enemy_turn,
+		"не в свой ход — no-op"
+	)
+	eq((turn_check["box"] as Dictionary)["calls"], 0, "не в свой ход проверка не вызывается")
+	var dead_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(5, 2), 20, "")
+	dead_enemy["hp"] = 0
+	var victory_state: Dictionary = CombatCore.create_state([thrower, dead_enemy], [], _catalog())
+	var victory_check: Dictionary = _counting_checker()
+	eq(
+		CombatCore.resolve_grenade(victory_state, "player", Vector2i(4, 2), victory_check["fn"], enemy_rng),
+		victory_state,
+		"в победе бросок — no-op"
+	)
+	eq((victory_check["box"] as Dictionary)["calls"], 0, "в терминальном статусе проверка не вызывается")
+
+
+func _grenade_unit(
+	unit_id: String,
+	team: String,
+	cell: Vector2i,
+	hp: int,
+	grenades: int,
+	skills: Dictionary = {},
+	perks: Array = [],
+	attributes: Dictionary = {}
+) -> Dictionary:
+	var unit: Dictionary = _fighter(unit_id, team, cell, hp, "", skills, perks, attributes)
+	unit["grenades"] = grenades
+	return unit
+
+
+## Seed, при котором первое значение randi_range(0, 3) равно direction_index.
+func _seed_for_scatter(direction_index: int) -> int:
+	for seed_value in range(1, 5000):
+		var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		rng.seed = seed_value
+		if rng.randi_range(0, 3) == direction_index:
+			return seed_value
+	expect(false, "не найден seed для разброса %d" % direction_index)
+	return 1
+
+
+## Seed, при котором d20 из Game.rng даёт die, а следующий разброс — direction_index.
+func _seed_for_grenade_failure(die: int, direction_index: int) -> int:
+	for seed_value in range(1, 50000):
+		var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		rng.seed = seed_value
+		if rng.randi_range(1, 20) != die:
+			continue
+		if rng.randi_range(0, 3) == direction_index:
+			return seed_value
+	expect(false, "не найден seed для броска %d и разброса %d" % [die, direction_index])
+	return 1
+
+
 ## Число успешных толчков при переборе d20 1..20 (игрок в (2,2), враг в (3,2)).
 func _count_push_successes(player: Dictionary, enemy: Dictionary) -> int:
 	var state: Dictionary = _combat_state(player, enemy)
