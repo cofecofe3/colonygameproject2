@@ -61,7 +61,7 @@ func click_cell(cell: Vector2i) -> Dictionary:
 	var active_id: String = CombatCore.active_unit_id(_state)
 	if not CombatCore.can_move_to(_state, active_id, cell):
 		return _state.duplicate(true)
-	_state = CombatCore.move_unit(_state, active_id, cell)
+	_state = CombatCore.move_unit(_state, active_id, cell, Callable(Game, "check"))
 	_apply_state()
 	return _state.duplicate(true)
 

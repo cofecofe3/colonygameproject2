@@ -29,12 +29,14 @@ func _fighter(
 	hp: int,
 	weapon_id: String,
 	skills: Dictionary = {},
-	perks: Array = []
+	perks: Array = [],
+	attributes: Dictionary = {}
 ) -> Dictionary:
 	var unit: Dictionary = _unit(unit_id, team, cell, hp)
 	unit["weapon_id"] = weapon_id
 	unit["skills"] = skills.duplicate(true)
 	unit["perks"] = perks.duplicate()
+	unit["attributes"] = attributes.duplicate(true)
 	return unit
 
 
@@ -161,6 +163,21 @@ func _seed_for_die(target: int) -> int:
 		if rng.randi_range(1, 20) == target:
 			return seed_value
 	expect(false, "не найден seed для d20 = %d" % target)
+	return 1
+
+
+func _seed_for_dice(targets: Array) -> int:
+	for seed_value in range(1, 5000):
+		var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		rng.seed = seed_value
+		var matched: bool = true
+		for target in targets:
+			if rng.randi_range(1, 20) != int(target):
+				matched = false
+				break
+		if matched:
+			return seed_value
+	expect(false, "не найден seed для бросков %s" % str(targets))
 	return 1
 
 
@@ -1351,7 +1368,7 @@ func test_push_moves_adjacent_enemy_away_costs_ap_and_logs_without_damage() -> v
 	var state: Dictionary = _combat_state(player, enemy)
 	expect(CombatCore.can_push(state, "player", "enemy_1"), "толчок соседнего врага доступен")
 
-	var pushed: Dictionary = CombatCore.resolve_push(state, "player", "enemy_1")
+	var pushed: Dictionary = CombatCore.resolve_push(state, "player", "enemy_1", _checker_for_dice([10]))
 	var moved_enemy: Dictionary = CombatCore.get_unit(pushed, "enemy_1")
 	eq(moved_enemy.get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "враг сдвинут на 1 клетку прямо от толкающего")
 	eq(moved_enemy.get("hp", -1), 8, "толчок не наносит урона")
@@ -1367,6 +1384,11 @@ func test_push_moves_adjacent_enemy_away_costs_ap_and_logs_without_damage() -> v
 	eq(log_entry.get("type", ""), "push", "в журнале тип push")
 	eq(log_entry.get("attacker_id", ""), "player", "в журнале толкающий")
 	eq(log_entry.get("target_id", ""), "enemy_1", "в журнале цель толчка")
+	eq(log_entry.get("difficulty", 0), 10, "сложность толчка 10 + min(СИЛ 0, СИЛ 0)")
+	eq(log_entry.get("die", 0), 10, "в журнале бросок d20")
+	eq(log_entry.get("total", 0), 10, "итог проверки СИЛ")
+	eq(log_entry.get("outcome", -1), SkillCore.Outcome.SUCCESS, "успешный исход толчка")
+	eq(log_entry.get("success", false), true, "в журнале success=true")
 	eq(log_entry.get("from", Vector2i(-1, -1)), Vector2i(3, 2), "в журнале исходная клетка цели")
 	eq(log_entry.get("to", Vector2i(-1, -1)), Vector2i(4, 2), "в журнале новая клетка цели")
 	eq((pushed.get("log", []) as Array).size(), 1, "одна запись в журнале")
@@ -1384,7 +1406,9 @@ func test_push_moves_adjacent_enemy_away_costs_ap_and_logs_without_damage() -> v
 		var pusher: Dictionary = _fighter("player", "player", center, 14, "wpn_pistol", {"firearms": 2})
 		var victim: Dictionary = _fighter("enemy_1", "enemy", center + offset, 8, "")
 		var dir_state: Dictionary = _combat_state(pusher, victim)
-		var dir_result: Dictionary = CombatCore.resolve_push(dir_state, "player", "enemy_1")
+		var dir_result: Dictionary = CombatCore.resolve_push(
+			dir_state, "player", "enemy_1", _checker_for_dice([10])
+		)
 		eq(
 			CombatCore.get_unit(dir_result, "enemy_1").get("cell", Vector2i(-1, -1)),
 			center + offset * 2,
@@ -1392,12 +1416,14 @@ func test_push_moves_adjacent_enemy_away_costs_ap_and_logs_without_damage() -> v
 		)
 		eq(CombatCore.get_unit(dir_result, "player").get("ap", -1), 1, "направление %s: 1 AP" % offset)
 
-	# Толчок не требует оружия/проверки и доступен с заклиненным оружием.
+	# Толчок проверяет только СИЛ: оружие не нужно, клин не мешает.
 	var unarmed_jammed: Dictionary = _fighter("player", "player", Vector2i(2, 2), 14, "", {})
 	unarmed_jammed["jammed"] = true
 	var unarmed_state: Dictionary = _combat_state(unarmed_jammed, enemy)
 	expect(CombatCore.can_push(unarmed_state, "player", "enemy_1"), "толчок доступен без оружия и при клине")
-	var unarmed_push: Dictionary = CombatCore.resolve_push(unarmed_state, "player", "enemy_1")
+	var unarmed_push: Dictionary = CombatCore.resolve_push(
+		unarmed_state, "player", "enemy_1", _checker_for_dice([10])
+	)
 	eq(
 		CombatCore.get_unit(unarmed_push, "enemy_1").get("cell", Vector2i(-1, -1)),
 		Vector2i(4, 2),
@@ -1410,7 +1436,9 @@ func test_push_moves_adjacent_enemy_away_costs_ap_and_logs_without_damage() -> v
 	corpse["hp"] = 0
 	var corpse_state: Dictionary = CombatCore.create_state([player, enemy, corpse], [], _catalog())
 	expect(CombatCore.can_push(corpse_state, "player", "enemy_1"), "мёртвый юнит не блокирует клетку толчка")
-	var corpse_push: Dictionary = CombatCore.resolve_push(corpse_state, "player", "enemy_1")
+	var corpse_push: Dictionary = CombatCore.resolve_push(
+		corpse_state, "player", "enemy_1", _checker_for_dice([10])
+	)
 	eq(
 		CombatCore.get_unit(corpse_push, "enemy_1").get("cell", Vector2i(-1, -1)),
 		Vector2i(4, 2),
@@ -1549,7 +1577,9 @@ func test_shooting_allowed_after_push_when_no_adjacent_enemies_remain() -> void:
 	var state: Dictionary = CombatCore.create_state([player, adjacent, far_enemy], [], _catalog())
 	expect(not CombatCore.can_shoot(state, "player", "enemy_2"), "до толчка стрельба запрещена")
 
-	var pushed: Dictionary = CombatCore.resolve_push(state, "player", "enemy_1")
+	var pushed: Dictionary = CombatCore.resolve_push(
+		state, "player", "enemy_1", _checker_for_dice([10])
+	)
 	eq(CombatCore.get_unit(pushed, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "враг оттолкнут на (4,2)")
 	eq(CombatCore.get_unit(pushed, "player").get("ap", -1), 1, "после толчка осталось 1 AP")
 	expect(not CombatCore.is_engaged(pushed, "player"), "после толчка рядом врагов нет")
@@ -1581,7 +1611,9 @@ func test_shooting_allowed_after_push_when_no_adjacent_enemies_remain() -> void:
 	# Если рядом остался другой враг, стрельба по-прежнему запрещена.
 	var second: Dictionary = _fighter("enemy_2", "enemy", Vector2i(2, 3), 20, "")
 	var two_adjacent: Dictionary = CombatCore.create_state([player, adjacent, second], [], _catalog())
-	var pushed_one: Dictionary = CombatCore.resolve_push(two_adjacent, "player", "enemy_1")
+	var pushed_one: Dictionary = CombatCore.resolve_push(
+		two_adjacent, "player", "enemy_1", _checker_for_dice([10])
+	)
 	eq(CombatCore.get_unit(pushed_one, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "первый враг оттолкнут")
 	expect(CombatCore.is_engaged(pushed_one, "player"), "второй враг рядом — всё ещё контакт")
 	expect(not CombatCore.can_shoot(pushed_one, "player", "enemy_2"), "при втором враге рядом стрельба запрещена")
@@ -1600,7 +1632,9 @@ func test_shooting_allowed_after_push_when_no_adjacent_enemies_remain() -> void:
 	var enemy_turn: Dictionary = CombatCore.end_turn(enemy_state)
 	eq(CombatCore.active_unit_id(enemy_turn), "enemy_1", "ход у врага")
 	expect(CombatCore.can_push(enemy_turn, "enemy_1", "player"), "враг может толкнуть игрока")
-	var enemy_pushed: Dictionary = CombatCore.resolve_push(enemy_turn, "enemy_1", "player")
+	var enemy_pushed: Dictionary = CombatCore.resolve_push(
+		enemy_turn, "enemy_1", "player", _checker_for_dice([10])
+	)
 	eq(
 		CombatCore.get_unit(enemy_pushed, "player").get("cell", Vector2i(-1, -1)),
 		Vector2i(1, 2),
@@ -1622,23 +1656,569 @@ func test_shooting_allowed_after_push_when_no_adjacent_enemies_remain() -> void:
 	)
 	eq(CombatCore.get_unit(enemy_shot, "enemy_1").get("ap", -1), 0, "враг потратил оставшееся AP")
 
-	# Запрещённый из-за контакта выстрел не расходует RNG: после толчка выпадает первый бросок seed.
-	var seed_twenty: int = _seed_for_die(20)
+	# Запрещённый из-за контакта выстрел не расходует RNG: толчок и выстрел получают
+	# первые два броска seed (20, 20).
+	var seed_twenties: int = _seed_for_dice([20, 20])
 	var game: Variant = GameScript.new()
-	game.start_run(seed_twenty)
+	game.start_run(seed_twenties)
 	var rng_state: Dictionary = CombatCore.create_state([player, adjacent, far_enemy], [], _catalog())
 	var rng_blocked: Dictionary = CombatCore.resolve_shot(
 		rng_state, "player", "enemy_2", false, Callable(game, "check")
 	)
 	eq(rng_blocked, rng_state, "выстрел в контакте отклонён без броска")
-	var rng_pushed: Dictionary = CombatCore.resolve_push(rng_state, "player", "enemy_1")
+	var rng_pushed: Dictionary = CombatCore.resolve_push(
+		rng_state, "player", "enemy_1", Callable(game, "check")
+	)
+	eq(_last_log(rng_pushed).get("die", 0), 20, "толчок получил первый бросок seed — 20")
 	var rng_shot: Dictionary = CombatCore.resolve_shot(
 		rng_pushed, "player", "enemy_2", false, Callable(game, "check")
 	)
-	eq(_last_log(rng_shot).get("die", 0), 20, "после отклонённого выстрела и толчка RNG не сдвинулся — выпал 20")
+	eq(_last_log(rng_shot).get("die", 0), 20, "после отклонённого выстрела и толчка RNG не сдвинулся — выпал второй 20")
 	eq(
 		_last_log(rng_shot).get("outcome", -1),
 		SkillCore.Outcome.CRITICAL_SUCCESS,
 		"крит после толчка через Game.check"
 	)
 	game.free()
+
+
+func test_push_chance_scales_with_strength_floor_and_perks() -> void:
+	# Равная СИЛ 3 против 3: DC 13, итог d20 + 3; успех с 10, провал с 9.
+	var equal_player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"strength": 3}
+	)
+	var equal_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "", {}, [], {"strength": 3}
+	)
+	var equal_state: Dictionary = _combat_state(equal_player, equal_enemy)
+	var equal_success: Dictionary = CombatCore.resolve_push(
+		equal_state, "player", "enemy_1", _checker_for_dice([10])
+	)
+	eq(
+		CombatCore.get_unit(equal_success, "enemy_1").get("cell", Vector2i(-1, -1)),
+		Vector2i(4, 2),
+		"СИЛ 3 против 3: бросок 10 сдвигает цель"
+	)
+	var success_log: Dictionary = _last_log(equal_success)
+	eq(success_log.get("type", ""), "push", "тип записи push")
+	eq(success_log.get("difficulty", 0), 13, "сложность 10 + min(СИЛ 3, СИЛ 3) = 13")
+	eq(success_log.get("die", 0), 10, "в журнале бросок 10")
+	eq(success_log.get("total", 0), 13, "итог 10 + СИЛ 3 = 13")
+	eq(success_log.get("outcome", -1), SkillCore.Outcome.SUCCESS, "исход success")
+	eq(success_log.get("success", false), true, "success=true")
+
+	var equal_fail: Dictionary = CombatCore.resolve_push(
+		equal_state, "player", "enemy_1", _checker_for_dice([9])
+	)
+	eq(
+		CombatCore.get_unit(equal_fail, "enemy_1").get("cell", Vector2i(-1, -1)),
+		Vector2i(3, 2),
+		"СИЛ 3 против 3: бросок 9 оставляет цель на месте"
+	)
+	eq(CombatCore.get_unit(equal_fail, "player").get("ap", -1), 1, "провал толчка всё равно тратит 1 AP")
+	eq(CombatCore.get_unit(equal_fail, "enemy_1").get("hp", -1), 8, "провал толчка не наносит урона")
+	eq(CombatCore.get_unit(equal_fail, "enemy_1").get("jammed", true), false, "провал толчка не клинит")
+	var fail_log: Dictionary = _last_log(equal_fail)
+	eq(fail_log.get("type", ""), "push", "провал тоже пишется как push")
+	eq(fail_log.get("difficulty", 0), 13, "сложность провала та же")
+	eq(fail_log.get("die", 0), 9, "в журнале бросок 9")
+	eq(fail_log.get("total", 0), 12, "итог 9 + 3 = 12")
+	eq(fail_log.get("outcome", -1), SkillCore.Outcome.FAILURE, "исход failure")
+	eq(fail_log.get("success", true), false, "success=false")
+	eq(fail_log.get("from", Vector2i(-1, -1)), Vector2i(3, 2), "from — клетка цели")
+	eq(fail_log.get("to", Vector2i(-1, -1)), Vector2i(3, 2), "to совпадает с from при провале")
+	eq((equal_fail.get("log", []) as Array).size(), 1, "одна запись push, без автоатаки")
+
+	# Крит. провал толчка: цель на месте, AP потрачено, без клина и урона.
+	var crit_fail: Dictionary = CombatCore.resolve_push(
+		equal_state, "player", "enemy_1", _checker_for_dice([1])
+	)
+	eq(_last_log(crit_fail).get("outcome", -1), SkillCore.Outcome.CRITICAL_FAILURE, "натуральная 1 — крит. провал толчка")
+	eq(_last_log(crit_fail).get("success", true), false, "крит. провал не сдвигает цель")
+	eq(CombatCore.get_unit(crit_fail, "player").get("ap", -1), 1, "крит. провал тратит 1 AP")
+	eq(CombatCore.get_unit(crit_fail, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(3, 2), "цель осталась на месте")
+	eq(CombatCore.get_unit(crit_fail, "enemy_1").get("jammed", true), false, "крит. провал толчка не клинит")
+
+	# Превосходство в СИЛ повышает шанс на 5% за очко: 4 против 3 — 12 успехов из 20 (60%).
+	var strong_pusher: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"strength": 4}
+	)
+	eq(
+		_count_push_successes(strong_pusher, equal_enemy),
+		12,
+		"СИЛ 4 против 3: 12 успешных d20 из 20 (60%)"
+	)
+	# При равной СИЛ — 11 из 20 (55%).
+	eq(
+		_count_push_successes(equal_player, equal_enemy),
+		11,
+		"СИЛ 3 против 3: 11 успешных d20 из 20 (55%)"
+	)
+	# Слабее цели: шанс не падает ниже 50% (1 против 5 — 11 из 20, 55%).
+	var weak_pusher: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"strength": 1}
+	)
+	var strong_target: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "", {}, [], {"strength": 5}
+	)
+	eq(
+		_count_push_successes(weak_pusher, strong_target),
+		11,
+		"СИЛ 1 против 5: 11 успешных d20 из 20 (55%, не ниже 50%)"
+	)
+	# strong/weak меняют эффективную СИЛ и бонус проверки.
+	var strong_perk_pusher: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, ["strong"], {"strength": 3}
+	)
+	eq(
+		_count_push_successes(strong_perk_pusher, equal_enemy),
+		13,
+		"strong: эффективная СИЛ 5, 13 успешных d20 из 20 (65%)"
+	)
+	eq(
+		_count_push_successes(equal_player, strong_target),
+		11,
+		"цель с большей СИЛ не снижает шанс ниже 50% (11 из 20)"
+	)
+	var weak_perk_pusher: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, ["weak"], {"strength": 3}
+	)
+	eq(
+		_count_push_successes(weak_perk_pusher, equal_enemy),
+		11,
+		"weak: эффективная СИЛ 1, 11 успешных d20 из 20 (55%)"
+	)
+	var weak_target: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "", {}, ["weak"], {"strength": 3}
+	)
+	eq(
+		_count_push_successes(equal_player, weak_target),
+		13,
+		"цель с weak: эффективная СИЛ 1, 13 успешных d20 из 20 (65%)"
+	)
+	# unlucky: −1 к броску и крит. провал на 1–2, но не ниже 50% (10 из 20).
+	var unlucky_pusher: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, ["unlucky"], {"strength": 3}
+	)
+	eq(
+		_count_push_successes(unlucky_pusher, equal_enemy),
+		10,
+		"unlucky при равной СИЛ: ровно 10 успехов из 20 (50%)"
+	)
+	# Без check_fn валидный толчок — no-op без траты AP.
+	eq(
+		CombatCore.resolve_push(equal_state, "player", "enemy_1"),
+		equal_state,
+		"валидный толчок без check_fn — no-op"
+	)
+
+
+func test_disengage_auto_attack_dodge_and_weak_damage() -> void:
+	var player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	var enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var state: Dictionary = _combat_state(player, enemy)
+	eq(
+		CombatCore.move_unit(state, "player", Vector2i(2, 4)),
+		state,
+		"побег из контакта без check_fn — no-op"
+	)
+
+	# Уклонение: d20 10 + ЛВК 3 = 13 против DC 10 + min(ЛВК 3, ЛВК 3) = 13.
+	var dodged: Dictionary = CombatCore.move_unit(
+		state, "player", Vector2i(2, 4), _checker_for_dice([10])
+	)
+	eq(CombatCore.get_unit(dodged, "player").get("cell", Vector2i(-1, -1)), Vector2i(2, 4), "игрок отошёл на (2,4)")
+	eq(CombatCore.get_unit(dodged, "player").get("ap", -1), 1, "перемещение тратит 1 AP")
+	eq(CombatCore.get_unit(dodged, "player").get("hp", -1), 14, "успешное уклонение: урона нет")
+	eq(CombatCore.get_unit(dodged, "enemy_1").get("hp", -1), 8, "автоатака не меняет HP атакующего")
+	eq(CombatCore.get_unit(dodged, "enemy_1").get("ap", -1), 0, "автоатака не тратит AP атакующего")
+	eq((dodged.get("log", []) as Array).size(), 2, "в журнале move и auto_attack")
+	var entries: Array = dodged.get("log", [])
+	eq((entries[0] as Dictionary).get("type", ""), "move", "сначала запись move")
+	var dodge_log: Dictionary = _last_log(dodged)
+	eq(dodge_log.get("type", ""), "auto_attack", "затем запись auto_attack")
+	eq(dodge_log.get("attacker_id", ""), "enemy_1", "атакует враг из контакта")
+	eq(dodge_log.get("target_id", ""), "player", "цель автоатаки — беглец")
+	eq(dodge_log.get("weapon_id", ""), "wpn_carbine", "в журнале оружие атакующего")
+	eq(dodge_log.get("difficulty", 0), 13, "сложность уклонения 10 + min(ЛВК 3, ЛВК 3)")
+	eq(dodge_log.get("die", 0), 10, "в журнале бросок d20")
+	eq(dodge_log.get("total", 0), 13, "итог 10 + ЛВК 3 = 13")
+	eq(dodge_log.get("outcome", -1), SkillCore.Outcome.SUCCESS, "исход уклонения success")
+	eq(dodge_log.get("dodged", false), true, "dodged=true")
+	eq(dodge_log.get("damage", -1), 0, "урон 0")
+	eq(dodge_log.get("target_hp", -1), 14, "HP цели не изменилось")
+
+	# Провал уклонения: слабый урон — половина ближнего урона оружия (4 → 2).
+	var hit: Dictionary = CombatCore.move_unit(
+		state, "player", Vector2i(2, 4), _checker_for_dice([9])
+	)
+	eq(CombatCore.get_unit(hit, "player").get("hp", -1), 12, "провал уклонения: 4 / 2 = 2 урона")
+	var hit_log: Dictionary = _last_log(hit)
+	eq(hit_log.get("type", ""), "auto_attack", "запись auto_attack")
+	eq(hit_log.get("outcome", -1), SkillCore.Outcome.FAILURE, "исход failure")
+	eq(hit_log.get("dodged", true), false, "dodged=false")
+	eq(hit_log.get("damage", -1), 2, "слабый урон 2")
+	eq(hit_log.get("target_hp", -1), 12, "в журнале остаток HP")
+	eq(CombatCore.get_unit(state, "player").get("hp", -1), 14, "исходное состояние не изменилось")
+
+	# Крит. успех уклоняется, крит. провал получает слабый урон.
+	var crit_dodge: Dictionary = CombatCore.move_unit(
+		state, "player", Vector2i(2, 4), _checker_for_dice([20])
+	)
+	eq(_last_log(crit_dodge).get("outcome", -1), SkillCore.Outcome.CRITICAL_SUCCESS, "натуральная 20 — крит. уклонение")
+	eq(CombatCore.get_unit(crit_dodge, "player").get("hp", -1), 14, "крит. уклонение без урона")
+	var crit_hit: Dictionary = CombatCore.move_unit(
+		state, "player", Vector2i(2, 4), _checker_for_dice([1])
+	)
+	eq(_last_log(crit_hit).get("outcome", -1), SkillCore.Outcome.CRITICAL_FAILURE, "натуральная 1 — крит. провал уклонения")
+	eq(CombatCore.get_unit(crit_hit, "player").get("hp", -1), 12, "крит. провал уклонения получает слабый урон")
+
+	# Слабый урон учитывает strong/weak атакующего и округляется вниз (минимум 1).
+	var plain_pistol_state: Dictionary = _combat_state(
+		_fighter("player", "player", Vector2i(2, 2), 14, "", {}, [], {"agility": 3}),
+		_fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_pistol", {}, [], {"agility": 3})
+	)
+	var plain_hit: Dictionary = CombatCore.move_unit(
+		plain_pistol_state, "player", Vector2i(2, 4), _checker_for_dice([9])
+	)
+	eq(CombatCore.get_unit(plain_hit, "player").get("hp", -1), 13, "пистолет 3: floor(3 / 2) = 1 урон")
+
+	var strong_pistol_state: Dictionary = _combat_state(
+		_fighter("player", "player", Vector2i(2, 2), 14, "", {}, [], {"agility": 3}),
+		_fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_pistol", {}, ["strong"], {"agility": 3})
+	)
+	var strong_hit: Dictionary = CombatCore.move_unit(
+		strong_pistol_state, "player", Vector2i(2, 4), _checker_for_dice([9])
+	)
+	eq(CombatCore.get_unit(strong_hit, "player").get("hp", -1), 12, "strong: пистолет (3 + 1) / 2 = 2 урона")
+
+	var weak_carbine_state: Dictionary = _combat_state(
+		_fighter("player", "player", Vector2i(2, 2), 14, "", {}, [], {"agility": 3}),
+		_fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, ["weak"], {"agility": 3})
+	)
+	var weak_hit: Dictionary = CombatCore.move_unit(
+		weak_carbine_state, "player", Vector2i(2, 4), _checker_for_dice([9])
+	)
+	eq(CombatCore.get_unit(weak_hit, "player").get("hp", -1), 13, "weak: карабин (4 − 1) / 2 = 1 урон")
+
+
+func test_dodge_chance_scales_with_agility_floor_and_perks() -> void:
+	# Быстрее атакующего: ЛВК 4 против 2 → DC 12, d20 8 + 4 = 12 — уклонение.
+	var fast_player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "", {}, [], {"agility": 4}
+	)
+	var slow_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 2}
+	)
+	var fast_state: Dictionary = _combat_state(fast_player, slow_enemy)
+	var fast_dodge: Dictionary = CombatCore.move_unit(
+		fast_state, "player", Vector2i(2, 4), _checker_for_dice([8])
+	)
+	eq(_last_log(fast_dodge).get("difficulty", 0), 12, "ЛВК 4 против 2: сложность 10 + min(4, 2) = 12")
+	eq(_last_log(fast_dodge).get("dodged", false), true, "d20 8 + ЛВК 4 = 12 — уклонение")
+	var fast_fail: Dictionary = CombatCore.move_unit(
+		fast_state, "player", Vector2i(2, 4), _checker_for_dice([7])
+	)
+	eq(_last_log(fast_fail).get("dodged", true), false, "d20 7 + ЛВК 4 = 11 — провал уклонения")
+	eq(
+		_count_dodge_successes(fast_player, slow_enemy),
+		13,
+		"ЛВК 4 против 2: 13 успешных d20 из 20 (65%)"
+	)
+
+	# Медленнее атакующего: шанс не опускается ниже 50% (ЛВК 1 против 5 — 11 из 20, 55%).
+	var slow_player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "", {}, [], {"agility": 1}
+	)
+	var fast_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 5}
+	)
+	var slow_state: Dictionary = _combat_state(slow_player, fast_enemy)
+	var slow_dodge: Dictionary = CombatCore.move_unit(
+		slow_state, "player", Vector2i(2, 4), _checker_for_dice([10])
+	)
+	eq(_last_log(slow_dodge).get("difficulty", 0), 11, "ЛВК 1 против 5: сложность 10 + min(1, 5) = 11")
+	eq(_last_log(slow_dodge).get("dodged", false), true, "d20 10 + ЛВК 1 = 11 — уклонение (нижняя граница)")
+	var slow_fail: Dictionary = CombatCore.move_unit(
+		slow_state, "player", Vector2i(2, 4), _checker_for_dice([9])
+	)
+	eq(_last_log(slow_fail).get("dodged", true), false, "d20 9 + ЛВК 1 = 10 — провал")
+	eq(
+		_count_dodge_successes(slow_player, fast_enemy),
+		11,
+		"ЛВК 1 против 5: 11 успешных d20 из 20 (55%, не ниже 50%)"
+	)
+
+	# unlucky при равной ЛВК: 50% (10 из 20), lucky: 60% (12 из 20).
+	var equal_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var unlucky_player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "", {}, ["unlucky"], {"agility": 3}
+	)
+	var unlucky_state: Dictionary = _combat_state(unlucky_player, equal_enemy)
+	var unlucky_fail: Dictionary = CombatCore.move_unit(
+		unlucky_state, "player", Vector2i(2, 4), _checker_for_dice([10])
+	)
+	eq(_last_log(unlucky_fail).get("outcome", -1), SkillCore.Outcome.FAILURE, "unlucky: d20 10 + 3 − 1 = 12 < 13 — провал")
+	var unlucky_dodge: Dictionary = CombatCore.move_unit(
+		unlucky_state, "player", Vector2i(2, 4), _checker_for_dice([11])
+	)
+	eq(_last_log(unlucky_dodge).get("outcome", -1), SkillCore.Outcome.SUCCESS, "unlucky: d20 11 + 3 − 1 = 13 — уклонение")
+	eq(
+		_count_dodge_successes(unlucky_player, equal_enemy),
+		10,
+		"unlucky при равной ЛВК: ровно 10 успехов из 20 (50%)"
+	)
+
+	var lucky_player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "", {}, ["lucky"], {"agility": 3}
+	)
+	var lucky_state: Dictionary = _combat_state(lucky_player, equal_enemy)
+	var lucky_dodge: Dictionary = CombatCore.move_unit(
+		lucky_state, "player", Vector2i(2, 4), _checker_for_dice([9])
+	)
+	eq(_last_log(lucky_dodge).get("outcome", -1), SkillCore.Outcome.SUCCESS, "lucky: d20 9 + 3 + 1 = 13 — уклонение")
+	eq(
+		_count_dodge_successes(lucky_player, equal_enemy),
+		12,
+		"lucky при равной ЛВК: 12 успехов из 20 (60%)"
+	)
+
+
+func test_disengage_auto_attack_triggers_only_on_leaving_armed_enemy_contact() -> void:
+	var player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	# Безоружный враг не автоатакует.
+	var unarmed_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "")
+	var unarmed_state: Dictionary = _combat_state(player, unarmed_enemy)
+	var unarmed_check: Dictionary = _counting_checker()
+	var unarmed_move: Dictionary = CombatCore.move_unit(
+		unarmed_state, "player", Vector2i(2, 4), unarmed_check["fn"]
+	)
+	eq((unarmed_check["box"] as Dictionary)["calls"], 0, "безоружный враг не делает автоатаку")
+	eq((unarmed_move.get("log", []) as Array).size(), 1, "только запись move")
+	eq(CombatCore.get_unit(unarmed_move, "player").get("hp", -1), 14, "HP без изменений")
+
+	# Мёртвый враг рядом не автоатакует.
+	var dead_enemy: Dictionary = _fighter("enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine")
+	dead_enemy["hp"] = 0
+	var far_enemy: Dictionary = _fighter("enemy_2", "enemy", Vector2i(9, 9), 8, "")
+	var dead_state: Dictionary = CombatCore.create_state([player, dead_enemy, far_enemy], [], _catalog())
+	var dead_check: Dictionary = _counting_checker()
+	var dead_move: Dictionary = CombatCore.move_unit(
+		dead_state, "player", Vector2i(2, 4), dead_check["fn"]
+	)
+	eq((dead_check["box"] as Dictionary)["calls"], 0, "мёртвый враг не автоатакует")
+	eq((dead_move.get("log", []) as Array).size(), 1, "только move при мёртвом враге")
+
+	# Союзник рядом не автоатакует.
+	var ally: Dictionary = _fighter("player_ally", "player", Vector2i(3, 2), 10, "wpn_carbine")
+	var enemy_far: Dictionary = _fighter("enemy_1", "enemy", Vector2i(9, 9), 8, "")
+	var ally_state: Dictionary = CombatCore.create_state([player, ally, enemy_far], [], _catalog())
+	var ally_check: Dictionary = _counting_checker()
+	var ally_move: Dictionary = CombatCore.move_unit(
+		ally_state, "player", Vector2i(2, 4), ally_check["fn"]
+	)
+	eq((ally_check["box"] as Dictionary)["calls"], 0, "союзник не автоатакует")
+	eq((ally_move.get("log", []) as Array).size(), 1, "только move при союзнике")
+
+	# Перемещение с сохранением контакта не вызывает автоатаку.
+	var armed_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var contact_state: Dictionary = _combat_state(player, armed_enemy)
+	var stay_check: Dictionary = _counting_checker()
+	var stay_move: Dictionary = CombatCore.move_unit(
+		contact_state, "player", Vector2i(3, 3), stay_check["fn"]
+	)
+	eq(CombatCore.get_unit(stay_move, "player").get("cell", Vector2i(-1, -1)), Vector2i(3, 3), "игрок остался в контакте (3,3)")
+	eq((stay_check["box"] as Dictionary)["calls"], 0, "перемещение внутри контакта не вызывает автоатаку")
+	eq((stay_move.get("log", []) as Array).size(), 1, "только move, без auto_attack")
+
+	# Вход в контакт (враг не был соседом в начале хода) не вызывает автоатаку.
+	var not_adjacent_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 4), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var approach_state: Dictionary = _combat_state(player, not_adjacent_enemy)
+	var approach_check: Dictionary = _counting_checker()
+	var approach_move: Dictionary = CombatCore.move_unit(
+		approach_state, "player", Vector2i(2, 4), approach_check["fn"]
+	)
+	eq(CombatCore.get_unit(approach_move, "player").get("cell", Vector2i(-1, -1)), Vector2i(2, 4), "игрок подошёл к врагу")
+	eq((approach_check["box"] as Dictionary)["calls"], 0, "вход в контакт не вызывает автоатаку")
+	eq((approach_move.get("log", []) as Array).size(), 1, "только move при входе в контакт")
+
+	# Толчок не провоцирует автоатаку и позволяет потом уйти без проверки.
+	var pusher: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"strength": 3}
+	)
+	var pushed_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"strength": 3}
+	)
+	var push_state: Dictionary = _combat_state(pusher, pushed_enemy)
+	var pushed: Dictionary = CombatCore.resolve_push(
+		push_state, "player", "enemy_1", _checker_for_dice([10])
+	)
+	eq(CombatCore.get_unit(pushed, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(4, 2), "толчок сдвигает вооружённого врага")
+	eq((pushed.get("log", []) as Array).size(), 1, "толчок не провоцирует автоатаку")
+	eq(CombatCore.get_unit(pushed, "player").get("hp", -1), 14, "толчок не наносит урона")
+	expect(not CombatCore.is_engaged(pushed, "player"), "после толчка контакт разорван")
+	var away: Dictionary = CombatCore.move_unit(pushed, "player", Vector2i(2, 4))
+	eq(CombatCore.get_unit(away, "player").get("cell", Vector2i(-1, -1)), Vector2i(2, 4), "после толчка движение без проверки")
+	eq((away.get("log", []) as Array).size(), 2, "move без auto_attack после толчка")
+
+
+func test_disengage_multiple_attackers_order_and_death_stops_attacks() -> void:
+	var player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	var enemy_1: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var enemy_2: Dictionary = _fighter(
+		"enemy_2", "enemy", Vector2i(2, 3), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var two_state: Dictionary = CombatCore.create_state([player, enemy_1, enemy_2], [], _catalog())
+	var wrapper_box: Dictionary = {"calls": 0}
+	var inner: Callable = _checker_for_dice([9, 10])
+	var two_fn: Callable = func(
+		actor: Dictionary,
+		primary: StringName,
+		difficulty: int,
+		secondary: StringName,
+		extra_modifier: int
+	) -> Dictionary:
+		wrapper_box["calls"] = int(wrapper_box["calls"]) + 1
+		return inner.call(actor, primary, difficulty, secondary, extra_modifier)
+	var moved: Dictionary = CombatCore.move_unit(two_state, "player", Vector2i(1, 2), two_fn)
+	eq((wrapper_box as Dictionary)["calls"], 2, "две проверки уклонения по числу атакующих")
+	eq(CombatCore.get_unit(moved, "player").get("cell", Vector2i(-1, -1)), Vector2i(1, 2), "игрок отошёл от обоих врагов")
+	eq(CombatCore.get_unit(moved, "player").get("hp", -1), 12, "попал только первый враг (4 / 2 = 2 урона)")
+	var entries: Array = moved.get("log", [])
+	eq(entries.size(), 3, "move + две автоатаки")
+	eq((entries[0] as Dictionary).get("type", ""), "move", "сначала move")
+	eq((entries[1] as Dictionary).get("type", ""), "auto_attack", "первая автоатака")
+	eq((entries[1] as Dictionary).get("attacker_id", ""), "enemy_1", "порядок атакующих: enemy_1 первым")
+	eq((entries[1] as Dictionary).get("damage", -1), 2, "первая автоатака попала")
+	eq((entries[2] as Dictionary).get("type", ""), "auto_attack", "вторая автоатака")
+	eq((entries[2] as Dictionary).get("attacker_id", ""), "enemy_2", "затем enemy_2")
+	eq((entries[2] as Dictionary).get("damage", -1), 0, "вторая автоатака уклонена")
+
+	# Гибель беглеца прекращает оставшиеся автоатаки и даёт поражение.
+	var frail_player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 2, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	var death_state: Dictionary = CombatCore.create_state([frail_player, enemy_1, enemy_2], [], _catalog())
+	var death_box: Dictionary = {"calls": 0}
+	var death_inner: Callable = _checker_for_dice([9, 9])
+	var death_fn: Callable = func(
+		actor: Dictionary,
+		primary: StringName,
+		difficulty: int,
+		secondary: StringName,
+		extra_modifier: int
+	) -> Dictionary:
+		death_box["calls"] = int(death_box["calls"]) + 1
+		return death_inner.call(actor, primary, difficulty, secondary, extra_modifier)
+	var death_moved: Dictionary = CombatCore.move_unit(
+		death_state, "player", Vector2i(1, 2), death_fn
+	)
+	eq(CombatCore.get_unit(death_moved, "player").get("hp", -1), 0, "первая автоатака убивает игрока")
+	eq(death_moved.get("status", ""), CombatCore.STATUS_DEFEAT, "поражение при гибели игрока")
+	eq((death_box as Dictionary)["calls"], 1, "после гибели беглеца вторая проверка не вызывается")
+	var death_entries: Array = death_moved.get("log", [])
+	eq(death_entries.size(), 2, "move + одна автоатака, вторая не проводится")
+	eq((death_entries[1] as Dictionary).get("attacker_id", ""), "enemy_1", "атаковал только первый враг")
+
+
+func test_enemy_disengage_triggers_player_auto_attack_and_can_end_battle() -> void:
+	var player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	var state: Dictionary = _combat_state(player, enemy)
+	var enemy_turn: Dictionary = CombatCore.end_turn(state)
+	eq(CombatCore.active_unit_id(enemy_turn), "enemy_1", "ход врага")
+	var enemy_moved: Dictionary = CombatCore.move_unit(
+		enemy_turn, "enemy_1", Vector2i(5, 2), _checker_for_dice([9])
+	)
+	eq(CombatCore.get_unit(enemy_moved, "enemy_1").get("cell", Vector2i(-1, -1)), Vector2i(5, 2), "враг отошёл от игрока")
+	eq(CombatCore.get_unit(enemy_moved, "enemy_1").get("hp", -1), 6, "автоатака игрока: 4 / 2 = 2 урона")
+	eq(CombatCore.get_unit(enemy_moved, "enemy_1").get("ap", -1), 1, "перемещение врага тратит 1 AP")
+	eq(CombatCore.get_unit(enemy_moved, "player").get("ap", -1), 0, "AP игрока вне хода не меняется")
+	var log: Dictionary = _last_log(enemy_moved)
+	eq(log.get("type", ""), "auto_attack", "запись auto_attack")
+	eq(log.get("attacker_id", ""), "player", "автоатакует игрок")
+	eq(log.get("target_id", ""), "enemy_1", "цель — беглец-враг")
+	eq(log.get("weapon_id", ""), "wpn_carbine", "оружие игрока")
+	eq(log.get("damage", -1), 2, "слабый урон 2")
+	eq(log.get("target_hp", -1), 6, "остаток HP врага")
+
+	# Гибель врага от автоатаки игрока завершает бой победой.
+	var fragile_enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 2, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	var victory_state: Dictionary = _combat_state(player, fragile_enemy)
+	var victory_turn: Dictionary = CombatCore.end_turn(victory_state)
+	var victory_move: Dictionary = CombatCore.move_unit(
+		victory_turn, "enemy_1", Vector2i(5, 2), _checker_for_dice([9])
+	)
+	eq(CombatCore.get_unit(victory_move, "enemy_1").get("hp", -1), 0, "враг погиб от автоатаки")
+	eq(victory_move.get("status", ""), CombatCore.STATUS_VICTORY, "победа после гибели последнего врага")
+	eq(CombatCore.active_unit_id(victory_move), "", "в терминальном статусе нет активного")
+
+
+func test_disengage_auto_attack_uses_game_check_rng() -> void:
+	var player: Dictionary = _fighter(
+		"player", "player", Vector2i(2, 2), 14, "wpn_pistol", {}, [], {"agility": 3}
+	)
+	var enemy: Dictionary = _fighter(
+		"enemy_1", "enemy", Vector2i(3, 2), 8, "wpn_carbine", {}, [], {"agility": 3}
+	)
+	var state: Dictionary = _combat_state(player, enemy)
+	var seed_nine: int = _seed_for_die(9)
+	var game: Variant = GameScript.new()
+	game.start_run(seed_nine)
+	var moved: Dictionary = CombatCore.move_unit(
+		state, "player", Vector2i(2, 4), Callable(game, "check")
+	)
+	var entry: Dictionary = _last_log(moved)
+	eq(entry.get("type", ""), "auto_attack", "побег через Game.check пишет auto_attack")
+	eq(entry.get("die", 0), 9, "первый бросок Game.rng — 9")
+	eq(entry.get("outcome", -1), SkillCore.Outcome.FAILURE, "провал уклонения через Game.check")
+	eq(CombatCore.get_unit(moved, "player").get("hp", -1), 12, "получен слабый урон 2")
+	game.free()
+
+
+## Число успешных толчков при переборе d20 1..20 (игрок в (2,2), враг в (3,2)).
+func _count_push_successes(player: Dictionary, enemy: Dictionary) -> int:
+	var state: Dictionary = _combat_state(player, enemy)
+	var successes: int = 0
+	for die in range(1, 21):
+		var result: Dictionary = CombatCore.resolve_push(
+			state, "player", "enemy_1", _checker_for_dice([die])
+		)
+		if bool(_last_log(result).get("success", false)):
+			successes += 1
+	return successes
+
+
+## Число успешных уклонений при переборе d20 1..20 (игрок (2,2) уходит от (3,2) в (2,4)).
+func _count_dodge_successes(player: Dictionary, enemy: Dictionary) -> int:
+	var state: Dictionary = _combat_state(player, enemy)
+	var dodged: int = 0
+	for die in range(1, 21):
+		var result: Dictionary = CombatCore.move_unit(
+			state, "player", Vector2i(2, 4), _checker_for_dice([die])
+		)
+		if bool(_last_log(result).get("dodged", false)):
+			dodged += 1
+	return dodged

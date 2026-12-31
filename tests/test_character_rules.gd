@@ -285,6 +285,24 @@ func test_build_check_profile_covers_all_perk_effects() -> void:
 	eq(combo["crit_fail_max"], 0, "lucky сохраняет crit_fail_max 0 при ситуативном модификаторе")
 
 
+func test_effective_attribute_includes_perk_modifiers_without_roll_modifiers() -> void:
+	var perks: Dictionary = _perks_data()
+	var base: Dictionary = {"attributes": {"strength": 3, "agility": 2}, "perks": []}
+	eq(Rules.effective_attribute(base, &"strength", perks), 3, "без перков СИЛ = 3")
+	eq(Rules.effective_attribute(base, &"agility", perks), 2, "без перков ЛВК = 2")
+	var strong: Dictionary = {"attributes": {"strength": 3}, "perks": ["strong"]}
+	eq(Rules.effective_attribute(strong, &"strength", perks), 5, "strong: СИЛ 3 + 2 = 5")
+	eq(Rules.effective_attribute(strong, &"agility", perks), 0, "strong не меняет ЛВК")
+	var weak: Dictionary = {"attributes": {"strength": 3}, "perks": ["weak"]}
+	eq(Rules.effective_attribute(weak, &"strength", perks), 1, "weak: СИЛ 3 − 2 = 1")
+	var lucky: Dictionary = {"attributes": {"strength": 3}, "perks": ["lucky"]}
+	eq(Rules.effective_attribute(lucky, &"strength", perks), 3, "lucky не меняет сам показатель")
+	var unlucky_weak: Dictionary = {"attributes": {"strength": 3, "agility": 2}, "perks": ["unlucky", "weak"]}
+	eq(Rules.effective_attribute(unlucky_weak, &"strength", perks), 1, "unlucky не меняет СИЛ, weak меняет")
+	eq(Rules.effective_attribute(unlucky_weak, &"agility", perks), 2, "перки не меняют ЛВК")
+	eq(Rules.effective_attribute(base, &"", perks), 0, "пустой ключ → 0")
+
+
 func test_tough_hp_and_melee_damage_perks() -> void:
 	var perks: Dictionary = _perks_data()
 	eq(Rules.max_hp(10, {"perks": []}, perks), 10, "без tough HP = 10")

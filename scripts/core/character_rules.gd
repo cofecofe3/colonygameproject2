@@ -260,6 +260,21 @@ static func actor_value(actor: Dictionary, key: StringName) -> int:
 	return 0
 
 
+## Значение показателя с учётом перков, меняющих сам показатель (strong/weak и т.п.),
+## без бросковых модификаторов (lucky/unlucky).
+static func effective_attribute(actor: Dictionary, key: StringName, perk_defs: Dictionary = {}) -> int:
+	var value: int = actor_value(actor, key)
+	if key == &"":
+		return value
+	var name_text: String = String(key)
+	for def in _perk_defs_for(actor, perk_defs):
+		var effects: Dictionary = def.get("effects", {})
+		var check_modifiers: Variant = effects.get("check_modifiers", {})
+		if check_modifiers is Dictionary:
+			value += int((check_modifiers as Dictionary).get(name_text, 0))
+	return value
+
+
 ## Профиль проверки от перков актора: модификатор к броску и crit_fail_max.
 ## Бонусы к конкретным показателям (observant/silver_tongue/strong/weak) применяются
 ## один раз, если показатель указан основным или вторичным.

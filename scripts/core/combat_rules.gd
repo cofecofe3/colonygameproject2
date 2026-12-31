@@ -1,8 +1,8 @@
 class_name CombatState
 extends RefCounted
 ## Чистые правила боя T-008–T-011: очередь/AP/движение, LOS, укрытия, пути (AStarGrid2D),
-## атаки, прицельный выстрел, ближний бой, клин и его починка, контакт (is_engaged)
-## и толчок.
+## атаки, прицельный выстрел, ближний бой, клин и его починка, контакт (is_engaged),
+## толчок и автоатака при разрыве контакта.
 ## Все функции возвращают новое состояние и не мутируют вход; RNG не используется —
 ## проверки идут через переданный check_fn (в игре — Game.check).
 ## Клетки — Vector2i; препятствия — { cell, cover }.
@@ -28,6 +28,9 @@ const JAM_REPAIR_DIFFICULTY: int = 12
 const JAM_REPAIR_AP_REFUND: int = 1
 const PUSH_AP_COST: int = 1
 const PUSH_DISTANCE: int = 1
+const PUSH_BASE_DIFFICULTY: int = 10
+const DODGE_BASE_DIFFICULTY: int = 10
+const AUTO_ATTACK_DAMAGE_DIVISOR: int = 2
 
 const TEAM_PLAYER: String = "player"
 const TEAM_ENEMY: String = "enemy"
@@ -472,16 +475,29 @@ static func is_engaged(state: Dictionary, unit: Variant) -> bool:
 
 
 ## Перемещение активного юнита в достижимую клетку за 1 AP (до 4 клеток).
-## Недопустимый ход возвращает копию состояния без изменений.
-static func move_unit(state: Dictionary, unit_id: String, target_cell: Vector2i) -> Dictionary:
+## Если юнит выходит из контакта с живым вооружённым врагом, тот совершает
+## автоатаку (слабая, с проверкой уклонения цели через check_fn). Без check_fn
+## такой побег недоступен. Недопустимый ход возвращает копию без изменений.
+static func move_unit(
+	state: Dictionary,
+	unit_id: String,
+	target_cell: Vector2i,
+	check_fn: Callable = Callable()
+) -> Dictionary:
 	var next: Dictionary = state.duplicate(true)
 	var path: Array[Vector2i] = movement_path(state, unit_id, target_cell)
 	if path.is_empty():
 		return next
+	var mover: Dictionary = get_unit(state, unit_id)
+	if mover.is_empty():
+		return next
+	var from_cell: Vector2i = mover.get("cell", GridCore.INVALID_CELL)
+	var attackers: Array[Dictionary] = _auto_attackers(state, mover, from_cell, target_cell)
+	if not attackers.is_empty() and not check_fn.is_valid():
+		return next
 	var unit: Dictionary = _find_unit_ref(next, unit_id)
 	if unit.is_empty():
 		return next
-	var from_cell: Vector2i = unit.get("cell", GridCore.INVALID_CELL)
 	unit["cell"] = target_cell
 	unit["ap"] = maxi(0, int(unit.get("ap", 0)) - MOVE_COST)
 	_append_log(next, {
@@ -490,7 +506,9 @@ static func move_unit(state: Dictionary, unit_id: String, target_cell: Vector2i)
 		"from": from_cell,
 		"to": target_cell,
 	})
-	return next
+	if not attackers.is_empty():
+		_apply_auto_attacks(next, unit_id, attackers, check_fn)
+	return refresh_status(next)
 
 
 ## Доступен ли выстрел (обычный/прицельный) по цели прямо сейчас: без броска и RNG.
@@ -625,28 +643,59 @@ static func can_push(state: Dictionary, unit_id: String, target_id: String) -> b
 	return not _push_plan(state, unit_id, target_id).is_empty()
 
 
-## Толчок активного юнита: 1 AP, без проверки, броска и урона; правило одинаково
-## для игрока и врагов. Выбранный живой враг на ортогонально соседней клетке
-## сдвигается на 1 клетку прямо от толкающего, если клетка в пределах сетки,
-## свободна и проходима; иначе недоступен. Недопустимое действие возвращает
-## равную копию состояния без изменений.
-static func resolve_push(state: Dictionary, unit_id: String, target_id: String) -> Dictionary:
+## Толчок активного юнита: 1 AP, проверка strength против сложности
+## 10 + min(СИЛ толкающего, СИЛ цели) (СИЛ с учётом strong/weak); правило
+## одинаково для игрока и врагов. Успех/крит. успех сдвигает выбранного живого
+## врага на ортогонально соседней клетке на 1 клетку прямо от толкающего, если
+## клетка в пределах сетки, свободна и проходима; провал оставляет цель на месте.
+## Валидная попытка тратит 1 AP в любом случае, не наносит урона, не требует
+## оружия и не вызывает автоатаку. Недопустимое действие возвращает равную копию.
+static func resolve_push(
+	state: Dictionary,
+	unit_id: String,
+	target_id: String,
+	check_fn: Callable = Callable()
+) -> Dictionary:
 	var next: Dictionary = state.duplicate(true)
 	var plan: Dictionary = _push_plan(state, unit_id, target_id)
 	if plan.is_empty():
 		return next
+	var pusher: Dictionary = get_unit(state, unit_id)
+	var target: Dictionary = get_unit(state, target_id)
+	var pusher_actor: Dictionary = _actor_for(pusher)
+	var target_actor: Dictionary = _actor_for(target)
+	var difficulty: int = _opposed_attribute_difficulty(
+		state, pusher_actor, target_actor, &"strength", PUSH_BASE_DIFFICULTY
+	)
+	var check: Dictionary = _run_check(
+		check_fn, pusher_actor, &"strength", difficulty, &"", 0
+	)
+	if check.is_empty():
+		return next
+	var outcome: int = int(check["outcome"])
+	var success: bool = outcome == SkillCheckCore.Outcome.SUCCESS or outcome == SkillCheckCore.Outcome.CRITICAL_SUCCESS
 	var pusher_ref: Dictionary = _find_unit_ref(next, unit_id)
-	var target_ref: Dictionary = _find_unit_ref(next, target_id)
-	if pusher_ref.is_empty() or target_ref.is_empty():
+	if pusher_ref.is_empty():
 		return next
 	pusher_ref["ap"] = maxi(0, int(pusher_ref.get("ap", 0)) - PUSH_AP_COST)
-	target_ref["cell"] = plan["to"]
+	var from_cell: Vector2i = plan["from"]
+	var to_cell: Vector2i = plan["to"] if success else from_cell
+	if success:
+		var target_ref: Dictionary = _find_unit_ref(next, target_id)
+		if target_ref.is_empty():
+			return next
+		target_ref["cell"] = plan["to"]
 	_append_log(next, {
 		"type": "push",
 		"attacker_id": unit_id,
 		"target_id": target_id,
-		"from": plan["from"],
-		"to": plan["to"],
+		"difficulty": difficulty,
+		"die": int(check["die"]),
+		"total": int(check["total"]),
+		"outcome": outcome,
+		"success": success,
+		"from": from_cell,
+		"to": to_cell,
 	})
 	return next
 
@@ -873,6 +922,107 @@ static func _shot_plan(
 		"ap_cost": ap_cost,
 		"cover_bonus": cover,
 	}
+
+
+## Живые вооружённые враги, из контакта с которыми выходит mover (порядок очереди хода).
+static func _auto_attackers(
+	state: Dictionary,
+	mover: Dictionary,
+	from_cell: Vector2i,
+	target_cell: Vector2i
+) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var mover_id: String = String(mover.get("id", ""))
+	var mover_team: String = String(mover.get("team", ""))
+	for other_id in turn_order(state):
+		if other_id == mover_id:
+			continue
+		var other: Dictionary = get_unit(state, other_id)
+		if other.is_empty() or int(other.get("hp", 0)) <= 0:
+			continue
+		if String(other.get("team", "")) == mover_team:
+			continue
+		var other_cell: Variant = other.get("cell", null)
+		if not (other_cell is Vector2i) or not GridCore.in_bounds(other_cell):
+			continue
+		if _grid_distance(from_cell, other_cell) != MELEE_RANGE:
+			continue
+		if _grid_distance(target_cell, other_cell) == MELEE_RANGE:
+			continue
+		if weapon_def(state, String(other.get("weapon_id", ""))).is_empty():
+			continue
+		result.append(other)
+	return result
+
+
+## Автоатаки при выходе из контакта: цель уклоняется проверкой agility, иначе
+## получает слабый урон (половина обычного ближнего урона, вниз, не ниже 1).
+## Порядок атакующих детерминирован (_auto_attackers); при гибели цели атаки прекращаются.
+static func _apply_auto_attacks(
+	next: Dictionary,
+	mover_id: String,
+	attackers: Array[Dictionary],
+	check_fn: Callable
+) -> void:
+	for attacker_value in attackers:
+		var target: Dictionary = get_unit(next, mover_id)
+		if target.is_empty() or int(target.get("hp", 0)) <= 0:
+			break
+		var attacker: Dictionary = get_unit(next, String(attacker_value.get("id", "")))
+		if attacker.is_empty() or int(attacker.get("hp", 0)) <= 0:
+			continue
+		var weapon: Dictionary = weapon_def(next, String(attacker.get("weapon_id", "")))
+		if weapon.is_empty():
+			continue
+		var target_actor: Dictionary = _actor_for(target)
+		var attacker_actor: Dictionary = _actor_for(attacker)
+		var difficulty: int = _opposed_attribute_difficulty(
+			next, target_actor, attacker_actor, &"agility", DODGE_BASE_DIFFICULTY
+		)
+		var check: Dictionary = _run_check(
+			check_fn, target_actor, &"agility", difficulty, &"", 0
+		)
+		if check.is_empty():
+			continue
+		var outcome: int = int(check["outcome"])
+		var dodged: bool = outcome == SkillCheckCore.Outcome.SUCCESS or outcome == SkillCheckCore.Outcome.CRITICAL_SUCCESS
+		var damage: int = 0
+		var target_hp: int = int(target.get("hp", 0))
+		if not dodged:
+			var normal_damage: int = CharacterCore.melee_damage(
+				int(weapon.get("damage", 0)), attacker_actor, _perk_defs(next)
+			)
+			damage = maxi(1, floori(float(normal_damage) / float(AUTO_ATTACK_DAMAGE_DIVISOR)))
+			target_hp = _apply_damage(next, mover_id, damage)
+		_append_log(next, {
+			"type": "auto_attack",
+			"attacker_id": String(attacker.get("id", "")),
+			"target_id": mover_id,
+			"weapon_id": String(weapon.get("id", "")),
+			"difficulty": difficulty,
+			"die": int(check["die"]),
+			"total": int(check["total"]),
+			"outcome": outcome,
+			"dodged": dodged,
+			"damage": damage,
+			"target_hp": target_hp,
+		})
+
+
+## Сложность встречной проверки атрибута: base + min(значение актора, значение соперника)
+## с учётом перков, меняющих сами показатели (strong/weak). При равных/меньших
+## значениях шанс успеха не ниже 50% (в т.ч. unlucky: −1 к броску → порог 11).
+static func _opposed_attribute_difficulty(
+	state: Dictionary,
+	actor: Dictionary,
+	opponent: Dictionary,
+	attribute: StringName,
+	base_difficulty: int
+) -> int:
+	var perk_defs: Dictionary = _perk_defs(state)
+	var actor_value: int = CharacterCore.effective_attribute(actor, attribute, perk_defs)
+	var opponent_value: int = CharacterCore.effective_attribute(opponent, attribute, perk_defs)
+	return base_difficulty + mini(actor_value, opponent_value)
 
 
 ## Проверка доступности толчка и клетки сдвига (без изменения состояния и без RNG).
