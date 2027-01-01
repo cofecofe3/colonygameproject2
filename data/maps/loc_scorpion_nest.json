@@ -1,0 +1,51 @@
+{
+  "id": "loc_scorpion_nest",
+  "name_key": "loc.scorpion_nest.name",
+  "spawn": [1, 2],
+  "obstacles": [
+    [3, 5], [4, 5], [5, 5],
+    [3, 6], [5, 6],
+    [3, 7], [5, 7],
+    [7, 3], [8, 3], [7, 4],
+    [7, 8], [8, 8], [9, 8],
+    [2, 9], [3, 9]
+  ],
+  "interactables": [
+    {
+      "id": "nest_tracks",
+      "kind": "tracks",
+      "cell": [2, 2],
+      "blocking": false,
+      "label_key": "loc.scorpion_nest.tracks.label",
+      "action": "message",
+      "text_key": "loc.scorpion_nest.tracks.text"
+    },
+    {
+      "id": "nest_hoard",
+      "kind": "crate",
+      "cell": [5, 3],
+      "blocking": true,
+      "label_key": "loc.scorpion_nest.hoard.label",
+      "action": "message",
+      "text_key": "loc.scorpion_nest.hoard.text"
+    },
+    {
+      "id": "nest_remains",
+      "kind": "body",
+      "cell": [8, 5],
+      "blocking": true,
+      "label_key": "loc.scorpion_nest.remains.label",
+      "action": "message",
+      "text_key": "loc.scorpion_nest.remains.text"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "nest_exit_camp",
+      "cell": [0, 2],
+      "to": "loc_covenant_camp",
+      "spawn": [10, 2],
+      "label_key": "loc.scorpion_nest.exit.camp"
+    }
+  ]
+}

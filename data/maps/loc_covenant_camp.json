@@ -1,0 +1,57 @@
+{
+  "id": "loc_covenant_camp",
+  "name_key": "loc.covenant_camp.name",
+  "spawn": [1, 2],
+  "obstacles": [
+    [3, 4], [4, 4], [5, 4],
+    [3, 5], [5, 5],
+    [7, 6], [8, 6], [7, 7],
+    [4, 8], [5, 8],
+    [2, 9], [3, 9]
+  ],
+  "interactables": [
+    {
+      "id": "camp_gate",
+      "kind": "door",
+      "cell": [1, 3],
+      "blocking": true,
+      "label_key": "loc.covenant_camp.gate.label",
+      "action": "message",
+      "text_key": "loc.covenant_camp.gate.text"
+    },
+    {
+      "id": "camp_terminal",
+      "kind": "terminal",
+      "cell": [6, 3],
+      "blocking": true,
+      "label_key": "loc.covenant_camp.terminal.label",
+      "action": "message",
+      "text_key": "loc.covenant_camp.terminal.text"
+    },
+    {
+      "id": "camp_crate",
+      "kind": "crate",
+      "cell": [9, 5],
+      "blocking": true,
+      "label_key": "loc.covenant_camp.crate.label",
+      "action": "message",
+      "text_key": "loc.covenant_camp.crate.text"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "camp_exit_slag",
+      "cell": [0, 2],
+      "to": "loc_slag_fields",
+      "spawn": [10, 2],
+      "label_key": "loc.covenant_camp.exit.slag"
+    },
+    {
+      "id": "camp_exit_nest",
+      "cell": [11, 2],
+      "to": "loc_scorpion_nest",
+      "spawn": [1, 2],
+      "label_key": "loc.covenant_camp.exit.nest"
+    }
+  ]
+}

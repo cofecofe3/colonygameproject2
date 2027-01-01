@@ -5,11 +5,13 @@ extends Control
 const CreationScene: PackedScene = preload("res://scenes/character_creation/character_creation.tscn")
 const CharacterCore := preload("res://scripts/core/character_rules.gd")
 const PRESETS_PATH := "res://data/characters/presets.json"
+const EXPLORATION_SCENE := "res://scenes/world/exploration.tscn"
 
 var _creation: Control
 var _result_root: Control
 var _actor_label: Label
 var _start_button: Button
+var _explore_button: Button
 var _restart_button: Button
 var _status_label: Label
 var _current_actor: Dictionary = {}
@@ -55,6 +57,12 @@ func _ready() -> void:
 	_start_button.pressed.connect(_on_start_dialog_pressed)
 	column.add_child(_start_button)
 
+	_explore_button = Button.new()
+	_explore_button.name = "StartExploration"
+	_explore_button.text = Loc.t(&"ui.main.start_exploration")
+	_explore_button.pressed.connect(_on_explore_pressed)
+	column.add_child(_explore_button)
+
 	_restart_button = Button.new()
 	_restart_button.name = "RestartCreation"
 	_restart_button.text = Loc.t(&"ui.creation.button.restart")
@@ -96,6 +104,10 @@ func _on_restart_pressed() -> void:
 
 func _on_start_dialog_pressed() -> void:
 	DialogBridge.start_scene(&"dlg_check_demo")
+
+
+func _on_explore_pressed() -> void:
+	get_tree().change_scene_to_file(EXPLORATION_SCENE)
 
 
 func _on_timeline_started() -> void:

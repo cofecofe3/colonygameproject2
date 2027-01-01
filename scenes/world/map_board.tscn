@@ -1,0 +1,23 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/world/map_board.gd" id="1_mapboard"]
+
+[node name="MapBoard" type="Node2D"]
+script = ExtResource("1_mapboard")
+
+[node name="Ground" type="TileMapLayer" parent="."]
+
+[node name="Highlight" type="Polygon2D" parent="."]
+visible = false
+color = Color(0.35, 0.85, 0.75, 0.45)
+polygon = PackedVector2Array(0, -8, 16, 0, 0, 8, -16, 0)
+
+[node name="Entities" type="Node2D" parent="."]
+y_sort_enabled = true
+
+[node name="Objects" type="TileMapLayer" parent="Entities"]
+y_sort_enabled = true
+
+[node name="Camera2D" type="Camera2D" parent="."]
+position = Vector2(16, 96)
+zoom = Vector2(3, 3)

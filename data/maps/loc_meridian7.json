@@ -1,0 +1,50 @@
+{
+  "id": "loc_meridian7",
+  "name_key": "loc.meridian7.name",
+  "spawn": [2, 9],
+  "obstacles": [
+    [4, 2], [5, 2], [6, 2],
+    [4, 3], [6, 3],
+    [8, 5], [9, 5], [8, 6],
+    [3, 6], [4, 6],
+    [7, 8], [8, 8]
+  ],
+  "interactables": [
+    {
+      "id": "m7_terminal",
+      "kind": "terminal",
+      "cell": [5, 7],
+      "blocking": true,
+      "label_key": "loc.meridian7.terminal.label",
+      "action": "message",
+      "text_key": "loc.meridian7.terminal.text"
+    },
+    {
+      "id": "m7_crate",
+      "kind": "crate",
+      "cell": [6, 8],
+      "blocking": true,
+      "label_key": "loc.meridian7.crate.label",
+      "action": "message",
+      "text_key": "loc.meridian7.crate.text"
+    },
+    {
+      "id": "m7_door",
+      "kind": "door",
+      "cell": [10, 8],
+      "blocking": true,
+      "label_key": "loc.meridian7.door.label",
+      "action": "message",
+      "text_key": "loc.meridian7.door.text"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "m7_exit_slag",
+      "cell": [11, 9],
+      "to": "loc_slag_fields",
+      "spawn": [1, 9],
+      "label_key": "loc.meridian7.exit.slag"
+    }
+  ]
+}

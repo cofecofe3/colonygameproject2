@@ -1,0 +1,57 @@
+{
+  "id": "loc_slag_fields",
+  "name_key": "loc.slag_fields.name",
+  "spawn": [1, 9],
+  "obstacles": [
+    [3, 7], [4, 7], [5, 7], [6, 7],
+    [2, 4], [3, 4], [4, 4],
+    [7, 5], [8, 5],
+    [9, 7], [9, 8],
+    [6, 3], [7, 3]
+  ],
+  "interactables": [
+    {
+      "id": "slag_tracks",
+      "kind": "tracks",
+      "cell": [6, 2],
+      "blocking": false,
+      "label_key": "loc.slag_fields.tracks.label",
+      "action": "message",
+      "text_key": "loc.slag_fields.tracks.text"
+    },
+    {
+      "id": "slag_body",
+      "kind": "body",
+      "cell": [4, 9],
+      "blocking": true,
+      "label_key": "loc.slag_fields.body.label",
+      "action": "message",
+      "text_key": "loc.slag_fields.body.text"
+    },
+    {
+      "id": "slag_crate",
+      "kind": "crate",
+      "cell": [8, 8],
+      "blocking": true,
+      "label_key": "loc.slag_fields.crate.label",
+      "action": "message",
+      "text_key": "loc.slag_fields.crate.text"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "slag_exit_meridian7",
+      "cell": [0, 9],
+      "to": "loc_meridian7",
+      "spawn": [10, 9],
+      "label_key": "loc.slag_fields.exit.meridian7"
+    },
+    {
+      "id": "slag_exit_camp",
+      "cell": [11, 2],
+      "to": "loc_covenant_camp",
+      "spawn": [1, 2],
+      "label_key": "loc.slag_fields.exit.camp"
+    }
+  ]
+}
