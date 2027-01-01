@@ -1,8 +1,32 @@
 {
   "player_base_hp": 14,
   "player_cell": [4, 5],
+  "player_weapon": "wpn_pistol",
+  "player_grenades": 1,
+  "enemy_weapon": "wpn_pistol",
+  "cover_overrides": [
+    {"cell": [6, 6], "cover": "half"}
+  ],
   "enemies": [
-    {"id": "enemy_1", "cell": [7, 5], "max_hp": 6},
-    {"id": "enemy_2", "cell": [3, 8], "max_hp": 8}
+    {
+      "id": "enemy_1",
+      "cell": [7, 5],
+      "max_hp": 6,
+      "weapon_id": "wpn_pistol",
+      "grenades": 0,
+      "attributes": {"intellect": 1, "agility": 2, "strength": 2, "charisma": 1, "luck": 2},
+      "skills": {"firearms": 1, "melee": 1, "throwing": 0, "explosives": 0, "mechanics": 0},
+      "perks": []
+    },
+    {
+      "id": "enemy_2",
+      "cell": [3, 8],
+      "max_hp": 8,
+      "weapon_id": "wpn_carbine",
+      "grenades": 0,
+      "attributes": {"intellect": 1, "agility": 2, "strength": 3, "charisma": 1, "luck": 2},
+      "skills": {"firearms": 1, "melee": 1, "throwing": 0, "explosives": 0, "mechanics": 0},
+      "perks": []
+    }
   ]
 }

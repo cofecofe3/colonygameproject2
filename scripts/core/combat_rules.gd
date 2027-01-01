@@ -530,6 +530,21 @@ static func can_shoot(
 	return not _shot_plan(state, attacker_id, target_id, aimed).is_empty()
 
 
+## Параметры доступного выстрела без RNG/изменения состояния (для прогноза T-014).
+static func shot_plan(
+	state: Dictionary,
+	attacker_id: String,
+	target_id: String,
+	aimed: bool = false
+) -> Dictionary:
+	return _shot_plan(state, attacker_id, target_id, aimed)
+
+
+## Параметры доступного ближнего боя без RNG/изменения состояния (для прогноза T-014).
+static func melee_plan(state: Dictionary, attacker_id: String, target_id: String) -> Dictionary:
+	return _melee_plan(state, attacker_id, target_id)
+
+
 ## Выстрел активного юнита по живому врагу: 1 AP (прицельный — 2 AP).
 ## Проверка firearms через check_fn (в игре — Game.check); сложность 10 + укрытие,
 ## прицельный — модификатор −2 и +2 к урону. Успех — урон оружия, крит — ×2,
@@ -599,24 +614,13 @@ static func resolve_melee(
 	check_fn: Callable = Callable()
 ) -> Dictionary:
 	var next: Dictionary = state.duplicate(true)
-	if not _can_act(state, attacker_id):
+	var plan: Dictionary = _melee_plan(state, attacker_id, target_id)
+	if plan.is_empty():
 		return next
-	var attacker: Dictionary = get_unit(state, attacker_id)
-	if int(attacker.get("ap", 0)) < MELEE_AP_COST:
-		return next
-	var weapon: Dictionary = weapon_def(state, String(attacker.get("weapon_id", "")))
-	if weapon.is_empty():
-		return next
-	var target: Dictionary = _enemy_target(state, attacker, target_id)
-	if target.is_empty():
-		return next
-	var from_cell: Vector2i = attacker.get("cell", GridCore.INVALID_CELL)
-	var to_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
-	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(to_cell):
-		return next
-	if grid_distance(from_cell, to_cell) != MELEE_RANGE:
-		return next
-	var difficulty: int = BASE_ATTACK_DIFFICULTY
+	var attacker: Dictionary = plan["attacker"]
+	var target: Dictionary = plan["target"]
+	var weapon: Dictionary = plan["weapon"]
+	var difficulty: int = int(plan["difficulty"])
 	var actor: Dictionary = _actor_for(attacker)
 	var check: Dictionary = _run_check(check_fn, actor, &"melee", difficulty, &"", 0)
 	if check.is_empty():
@@ -649,6 +653,11 @@ static func resolve_melee(
 ## Доступен ли толчок юнитом unit_id цели target_id прямо сейчас (без RNG).
 static func can_push(state: Dictionary, unit_id: String, target_id: String) -> bool:
 	return not _push_plan(state, unit_id, target_id).is_empty()
+
+
+## Параметры доступного толчка { from, to } без RNG/изменения состояния.
+static func push_plan(state: Dictionary, unit_id: String, target_id: String) -> Dictionary:
+	return _push_plan(state, unit_id, target_id)
 
 
 ## Толчок активного юнита: 1 AP, проверка strength против сложности
@@ -802,6 +811,16 @@ static func resolve_grenade(
 	return refresh_status(next)
 
 
+## Доступна ли починка клина юниту прямо сейчас (без броска/RNG).
+static func can_repair_jam(state: Dictionary, unit_id: String) -> bool:
+	if not _can_act(state, unit_id):
+		return false
+	var unit: Dictionary = get_unit(state, unit_id)
+	if int(unit.get("ap", 0)) < JAM_REPAIR_AP_COST:
+		return false
+	return bool(unit.get("jammed", false)) and not bool(unit.get("jammed_until_end", false))
+
+
 ## Починка клина: 1 AP, проверка mechanics (основной) + половина firearms (вторичный)
 ## против сложности 12 через check_fn. Успех снимает клин; крит. успех возвращает 1 AP;
 ## провал обнуляет оставшиеся AP; крит. провал обнуляет AP и клинит до конца боя.
@@ -930,6 +949,66 @@ static func refresh_status(state: Dictionary) -> Dictionary:
 	return next
 
 
+## Публичные производные данные правил для прогноза/подсветки UI (T-014):
+## без RNG, без вызова проверок и без изменения состояния.
+static func line_cells(from_cell: Vector2i, to_cell: Vector2i) -> Array[Vector2i]:
+	return _line_cells(from_cell, to_cell)
+
+
+static func opposed_difficulty(
+	state: Dictionary,
+	actor: Dictionary,
+	opponent: Dictionary,
+	attribute: StringName,
+	base_difficulty: int
+) -> int:
+	return _opposed_attribute_difficulty(state, actor, opponent, attribute, base_difficulty)
+
+
+static func actor_for(unit: Dictionary) -> Dictionary:
+	return _actor_for(unit)
+
+
+static func perk_defs(state: Dictionary) -> Dictionary:
+	return _perk_defs(state)
+
+
+static func outcome_damage(outcome: int, base_damage: int) -> int:
+	return _outcome_damage(outcome, base_damage)
+
+
+static func grenade_full_damage(actor: Dictionary) -> int:
+	return _grenade_full_damage(actor)
+
+
+static func grenade_half_damage(full_damage: int) -> int:
+	return floori(float(full_damage) / float(GRENADE_DAMAGE_DIVISOR))
+
+
+static func auto_attack_damage(
+	base_damage: int,
+	attacker_actor: Dictionary,
+	perk_defs: Dictionary
+) -> int:
+	var normal_damage: int = CharacterCore.melee_damage(base_damage, attacker_actor, perk_defs)
+	return maxi(1, floori(float(normal_damage) / float(AUTO_ATTACK_DAMAGE_DIVISOR)))
+
+
+## Живые вооружённые враги, которые автоатакуют при перемещении unit_id в target_cell.
+static func auto_attackers_for_move(
+	state: Dictionary,
+	unit_id: String,
+	target_cell: Vector2i
+) -> Array[Dictionary]:
+	if movement_path(state, unit_id, target_cell).is_empty():
+		return []
+	var mover: Dictionary = get_unit(state, unit_id)
+	if mover.is_empty():
+		return []
+	var from_cell: Vector2i = mover.get("cell", GridCore.INVALID_CELL)
+	return _auto_attackers(state, mover, from_cell, target_cell)
+
+
 ## Разбор линии огня: LOS и бонус укрытия. Полное препятствие (full/стена) блокирует
 ## LOS; half не блокирует, но даёт +2. Клетки-концы не проверяются, юниты LOS не блокируют.
 static func _line_analysis(state: Dictionary, from_cell: Vector2i, to_cell: Vector2i) -> Dictionary:
@@ -980,6 +1059,34 @@ static func _order_cells_bfs(start: Vector2i, reachable: Dictionary) -> Array[Ve
 			ordered.append(next_cell)
 			queue.append(next_cell)
 	return ordered
+
+
+## Проверка доступности ближнего боя и его параметры (без RNG и без вызова check_fn).
+static func _melee_plan(state: Dictionary, attacker_id: String, target_id: String) -> Dictionary:
+	if not _can_act(state, attacker_id):
+		return {}
+	var attacker: Dictionary = get_unit(state, attacker_id)
+	if int(attacker.get("ap", 0)) < MELEE_AP_COST:
+		return {}
+	var weapon: Dictionary = weapon_def(state, String(attacker.get("weapon_id", "")))
+	if weapon.is_empty():
+		return {}
+	var target: Dictionary = _enemy_target(state, attacker, target_id)
+	if target.is_empty():
+		return {}
+	var from_cell: Vector2i = attacker.get("cell", GridCore.INVALID_CELL)
+	var to_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
+	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(to_cell):
+		return {}
+	if grid_distance(from_cell, to_cell) != MELEE_RANGE:
+		return {}
+	return {
+		"attacker": attacker,
+		"target": target,
+		"weapon": weapon,
+		"difficulty": BASE_ATTACK_DIFFICULTY,
+		"ap_cost": MELEE_AP_COST,
+	}
 
 
 ## Проверка доступности выстрела и его параметры (без RNG и без вызова check_fn).
@@ -1091,10 +1198,9 @@ static func _apply_auto_attacks(
 		var damage: int = 0
 		var target_hp: int = int(target.get("hp", 0))
 		if not dodged:
-			var normal_damage: int = CharacterCore.melee_damage(
+			damage = auto_attack_damage(
 				int(weapon.get("damage", 0)), attacker_actor, _perk_defs(next)
 			)
-			damage = maxi(1, floori(float(normal_damage) / float(AUTO_ATTACK_DAMAGE_DIVISOR)))
 			target_hp = _apply_damage(next, mover_id, damage)
 		_append_log(next, {
 			"type": "auto_attack",
@@ -1200,7 +1306,7 @@ static func _grenade_full_damage(actor: Dictionary) -> int:
 ## Нанести урон всем живым юнитам в радиусе GRENADE_RADIUS от эпицентра (мутирует next),
 ## вернуть список попаданий в порядке turn_order.
 static func _grenade_hits(next: Dictionary, center: Vector2i, full_damage: int) -> Array:
-	var half_damage: int = floori(float(full_damage) / float(GRENADE_DAMAGE_DIVISOR))
+	var half_damage: int = grenade_half_damage(full_damage)
 	var hits: Array = []
 	for other_id in turn_order(next):
 		var other: Dictionary = get_unit(next, other_id)

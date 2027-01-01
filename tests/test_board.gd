@@ -171,6 +171,57 @@ func test_board_obstacle_cells_and_set_units_replace_placeholders() -> void:
 	free_board(board)
 
 
+func test_board_zone_highlights_set_get_clear_and_build_nodes() -> void:
+	var board: Node2D = _spawn_board()
+	board.call("cell_center", Vector2i.ZERO)
+	var highlight: Polygon2D = board.get_node("Highlight") as Polygon2D
+	var selected: Polygon2D = board.get_node("Selected") as Polygon2D
+	expect(highlight != null and selected != null, "одиночные подсветки доски сохранены")
+
+	board.call("set_highlights", {
+		"reachable": [Vector2i(1, 1), Vector2i(2, 2), Vector2i(1, 1), Vector2i(99, 99), "bad"],
+		"los": [Vector2i(3, 3)],
+		"target_half": [Vector2i(4, 4)],
+		"empty": [],
+	})
+	eq(board.call("get_highlight_kinds"), ["los", "reachable", "target_half"] as Array[String], "зоны сохраняются без пустых и сортируются")
+	eq(board.call("get_highlight_cells", "reachable"), [Vector2i(1, 1), Vector2i(2, 2)] as Array[Vector2i], "клетки зоны нормализованы и дедуплицированы")
+	eq(board.call("get_highlight_cells", "los"), [Vector2i(3, 3)] as Array[Vector2i], "клетки зоны los")
+	eq(board.call("get_highlight_cells", "unknown"), [] as Array[Vector2i], "неизвестная зона пуста")
+	var zones: Node2D = board.get_node_or_null("Zones") as Node2D
+	expect(zones != null, "слой Zones создан в доске")
+	if zones != null:
+		eq(zones.get_child_count(), 3, "по узлу на зону")
+		var reachable_layer: Node2D = zones.get_node_or_null("Zone_reachable") as Node2D
+		expect(reachable_layer != null, "узел зоны Zone_reachable")
+		if reachable_layer != null:
+			eq(reachable_layer.get_child_count(), 2, "полигоны клеток зоны reachable")
+			var poly: Polygon2D = reachable_layer.get_node_or_null("Cell_2_2") as Polygon2D
+			expect(poly != null, "полигон клетки 2,2")
+			if poly != null:
+				eq(poly.position, board.to_local(board.call("cell_center", Vector2i(2, 2))), "полигон в центре клетки")
+				eq(poly.get_meta("cell", GridCore.INVALID_CELL), Vector2i(2, 2), "meta cell у полигона")
+				expect(poly.polygon.size() >= 4, "у полигона есть вершины")
+				expect(poly.color.a > 0.0, "цвет полигона задан")
+
+	board.call("set_highlight_cells", "reachable", [Vector2i(5, 5), Vector2i(6, 6)])
+	eq(board.call("get_highlight_cells", "reachable"), [Vector2i(5, 5), Vector2i(6, 6)] as Array[Vector2i], "замена одной зоны")
+	eq(board.call("get_highlight_cells", "los"), [Vector2i(3, 3)] as Array[Vector2i], "остальные зоны не тронуты")
+	if zones != null:
+		var replaced: Node2D = zones.get_node_or_null("Zone_reachable") as Node2D
+		expect(replaced != null and replaced.get_child_count() == 2, "узлы зоны перестроены")
+
+	board.call("set_highlight_cells", "los", [])
+	eq(board.call("get_highlight_kinds"), ["reachable", "target_half"] as Array[String], "пустой список убирает зону")
+	board.call("clear_highlights")
+	eq(board.call("get_highlight_kinds"), [] as Array[String], "clear_highlights очищает зоны")
+	if zones != null:
+		eq(zones.get_child_count(), 0, "узлы зон удалены")
+	eq(selected.visible, false, "выделение доски не задето зонами")
+	expect(highlight != null, "подсветка наведения на месте после очистки зон")
+	free_board(board)
+
+
 func free_board(board: Node2D) -> void:
 	if is_instance_valid(board):
 		board.free()

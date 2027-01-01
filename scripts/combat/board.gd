@@ -21,6 +21,23 @@ const UNIT_COLORS := [
 	Color(0.79, 0.59, 0.31),
 	Color(0.72, 0.36, 0.36),
 ]
+## Цвета зон подсветки (данные клеток приходят из CombatPreview/CombatState, T-014).
+const HIGHLIGHT_COLORS: Dictionary = {
+	"reachable": Color(0.35, 0.75, 0.68, 0.22),
+	"path": Color(0.45, 0.88, 0.78, 0.45),
+	"los": Color(0.85, 0.82, 0.42, 0.35),
+	"los_blocked": Color(0.85, 0.35, 0.35, 0.38),
+	"target_half": Color(0.95, 0.68, 0.25, 0.5),
+	"target_full": Color(0.9, 0.3, 0.3, 0.5),
+	"self_half": Color(0.95, 0.82, 0.35, 0.4),
+	"self_full": Color(0.75, 0.35, 0.55, 0.45),
+	"blast": Color(0.95, 0.32, 0.2, 0.4),
+	"scatter": Color(0.95, 0.65, 0.25, 0.28),
+	"target": Color(1.0, 0.82, 0.35, 0.55),
+}
+const ZONE_POLYGON: Array[Vector2] = [
+	Vector2(0, -7), Vector2(14, 0), Vector2(0, 7), Vector2(-14, 0),
+]
 
 signal cell_clicked(cell: Vector2i)
 signal cell_hovered(cell: Vector2i)
@@ -34,6 +51,9 @@ var _objects: TileMapLayer
 var _entities: Node2D
 var _highlight: Polygon2D
 var _selected_highlight: Polygon2D
+var _zone_root: Node2D
+var _zone_cells: Dictionary = {}
+var _zone_nodes: Dictionary = {}
 var _camera: Camera2D
 var _unit_markers: Array[Node2D] = []
 
@@ -55,6 +75,7 @@ func _ensure_initialized() -> void:
 		push_error("Board scene is missing Ground/Entities nodes")
 		return
 	_objects = _entities.get_node_or_null("Objects") as TileMapLayer
+	_ensure_zone_layer()
 	_build_layers()
 	_spawn_placeholder_units()
 	_update_highlights()
@@ -135,6 +156,128 @@ func get_obstacle_cells() -> Array[Vector2i]:
 		if GridCore.in_bounds(cell):
 			cells.append(cell)
 	return cells
+
+
+## Заменить все зоны подсветки: { kind: [Vector2i, ...] }. Некорректные клетки игнорируются.
+func set_highlights(zones: Dictionary) -> void:
+	_ensure_initialized()
+	_zone_cells.clear()
+	for kind_value in zones.keys():
+		var kind: String = String(kind_value)
+		if kind.is_empty():
+			continue
+		var cells_value: Variant = zones[kind_value]
+		if not (cells_value is Array):
+			continue
+		var cells: Array[Vector2i] = _normalize_cells(cells_value)
+		if not cells.is_empty():
+			_zone_cells[kind] = cells
+	_rebuild_zone_nodes()
+
+
+## Заменить одну зону подсветки (пустой список убирает зону).
+func set_highlight_cells(kind: String, cells: Array) -> void:
+	_ensure_initialized()
+	if kind.is_empty():
+		return
+	var normalized: Array[Vector2i] = _normalize_cells(cells)
+	if normalized.is_empty():
+		_zone_cells.erase(kind)
+	else:
+		_zone_cells[kind] = normalized
+	_rebuild_zone_nodes()
+
+
+func clear_highlights() -> void:
+	_ensure_initialized()
+	_zone_cells.clear()
+	_rebuild_zone_nodes()
+
+
+func get_highlight_cells(kind: String) -> Array[Vector2i]:
+	_ensure_initialized()
+	var cells: Array[Vector2i] = []
+	if not _zone_cells.has(kind):
+		return cells
+	var stored: Variant = _zone_cells[kind]
+	if stored is Array:
+		for value in stored:
+			if value is Vector2i:
+				cells.append(value)
+	return cells
+
+
+func get_highlight_kinds() -> Array[String]:
+	_ensure_initialized()
+	var kinds: Array[String] = []
+	for kind in _zone_cells.keys():
+		kinds.append(String(kind))
+	kinds.sort()
+	return kinds
+
+
+func _ensure_zone_layer() -> void:
+	if _zone_root != null and is_instance_valid(_zone_root):
+		return
+	var existing: Node2D = get_node_or_null("Zones") as Node2D
+	if existing != null:
+		_zone_root = existing
+		return
+	_zone_root = Node2D.new()
+	_zone_root.name = "Zones"
+	add_child(_zone_root)
+	if _highlight != null and _highlight.get_parent() == self:
+		move_child(_zone_root, _highlight.get_index())
+
+
+func _normalize_cells(cells_value: Array) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	var seen: Dictionary = {}
+	for value in cells_value:
+		if not (value is Vector2i):
+			continue
+		var cell: Vector2i = value
+		if not GridCore.in_bounds(cell) or seen.has(cell):
+			continue
+		seen[cell] = true
+		result.append(cell)
+	return result
+
+
+func _rebuild_zone_nodes() -> void:
+	if _zone_root == null or not is_instance_valid(_zone_root):
+		return
+	for child in _zone_root.get_children():
+		_zone_root.remove_child(child)
+		child.free()
+	_zone_nodes.clear()
+	var kinds: Array[String] = []
+	for kind in _zone_cells.keys():
+		kinds.append(String(kind))
+	kinds.sort()
+	for kind in kinds:
+		var cells: Array[Vector2i] = []
+		var stored: Variant = _zone_cells[kind]
+		if stored is Array:
+			for value in stored:
+				if value is Vector2i:
+					cells.append(value)
+		if cells.is_empty():
+			continue
+		var layer := Node2D.new()
+		layer.name = "Zone_%s" % kind
+		layer.set_meta("kind", kind)
+		var color: Color = HIGHLIGHT_COLORS.get(kind, Color(0.8, 0.8, 0.8, 0.35))
+		for cell in cells:
+			var poly := Polygon2D.new()
+			poly.name = "Cell_%d_%d" % [cell.x, cell.y]
+			poly.position = to_local(cell_center(cell))
+			poly.polygon = PackedVector2Array(ZONE_POLYGON)
+			poly.color = color
+			poly.set_meta("cell", cell)
+			layer.add_child(poly)
+		_zone_root.add_child(layer)
+		_zone_nodes[kind] = layer
 
 
 ## Заменить плейсхолдер-юниты маркерами из состояния боя (T-008).

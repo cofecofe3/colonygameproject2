@@ -1,27 +1,42 @@
 extends Node2D
-## Пробная боевая сцена T-008: адаптер Board ↔ CombatState.
-## Правила очереди, AP, движения и победы/поражения — в CombatState (scripts/core/combat_rules.gd).
-## Здесь только загрузка данных сцены, ввод и отображение состояния.
+## Боевая сцена T-014: адаптер Board ↔ CombatState/CombatPreview/CombatAI.
+## Правила — в scripts/core/*, отображение — в scripts/ui/*; здесь ввод, действия и синхронизация.
 
 const CombatCore := preload("res://scripts/core/combat_rules.gd")
-const CharacterCore := preload("res://scripts/core/character_rules.gd")
+const CombatAI := preload("res://scripts/core/combat_ai.gd")
+const CombatPreview := preload("res://scripts/core/combat_preview.gd")
 const GridCore := preload("res://scripts/core/grid_rules.gd")
-const BATTLE_DATA_PATH := "res://data/battles/battle_demo.json"
-const PERKS_DIR := "res://data/perks"
+const BattleSetup := preload("res://scripts/combat/battle_setup.gd")
+const BattleHudScript := preload("res://scripts/ui/battle_hud.gd")
+
 const PLAYER_UNIT_ID := "player"
-const FALLBACK_PLAYER_CELL := Vector2i(4, 5)
+const MODE_MOVE := "move"
+const MODE_REPAIR := "repair"
+const TARGET_MODES: Array[String] = ["attack", "aimed", "push", "grenade"]
+const MAX_AI_TURNS_PER_FRAME: int = 8
 
 var _initialized: bool = false
 var _board: Node2D
+var _hud: CanvasLayer
 var _state: Dictionary = {}
-var _status_label: Label
-var _hint_label: Label
-var _end_turn_button: Button
-var _restart_button: Button
+var _mode: String = MODE_MOVE
+var _pending: Dictionary = {}
+var _hover_cell: Vector2i = GridCore.INVALID_CELL
+var _forecast: Dictionary = {}
+var _availability: Dictionary = {}
+var _view: Dictionary = {}
+var _ai_scheduled: bool = false
+var _ai_running: bool = false
 
 
 func _ready() -> void:
 	_ensure_initialized()
+
+
+func _process(_delta: float) -> void:
+	if not _ai_scheduled:
+		return
+	run_ai_turns()
 
 
 func _ensure_initialized() -> void:
@@ -30,16 +45,21 @@ func _ensure_initialized() -> void:
 	_initialized = true
 	_board = get_node_or_null("Board") as Node2D
 	_build_ui()
-	if _board != null and not _board.is_connected(&"cell_clicked", _on_board_cell_clicked):
-		_board.connect(&"cell_clicked", _on_board_cell_clicked)
+	if _board != null:
+		if _board.has_signal(&"cell_clicked") and not _board.is_connected(&"cell_clicked", _on_board_cell_clicked):
+			_board.connect(&"cell_clicked", _on_board_cell_clicked)
+		if _board.has_signal(&"cell_hovered") and not _board.is_connected(&"cell_hovered", _on_board_cell_hovered):
+			_board.connect(&"cell_hovered", _on_board_cell_hovered)
 	if _state.is_empty():
+		_reset_view_state()
 		_state = _build_initial_state()
 		_apply_state()
 
 
-## Начать/перезапустить пробный бой из данных сцены и Game.state.actor.
+## Начать/перезапустить бой из данных сцены и Game.state.actor.
 func start_battle() -> Dictionary:
 	_ensure_initialized()
+	_reset_view_state()
 	_state = _build_initial_state()
 	_apply_state()
 	return _state.duplicate(true)
@@ -55,27 +75,211 @@ func get_board() -> Node2D:
 	return _board
 
 
-## Клик по клетке: попытка перемещения активного юнита через CombatState.
+func get_forecast() -> Dictionary:
+	_ensure_initialized()
+	return _forecast.duplicate(true)
+
+
+func get_pending() -> Dictionary:
+	_ensure_initialized()
+	return _pending.duplicate(true)
+
+
+func get_mode() -> String:
+	_ensure_initialized()
+	return _mode
+
+
+func get_availability() -> Dictionary:
+	_ensure_initialized()
+	return _availability.duplicate(true)
+
+
+func get_hud() -> CanvasLayer:
+	_ensure_initialized()
+	return _hud
+
+
+## Наведение на клетку: обновляет прогноз и зоны подсветки (без изменения состояния).
+func hover_cell(cell: Vector2i) -> Dictionary:
+	_ensure_initialized()
+	_hover_cell = cell if GridCore.in_bounds(cell) else GridCore.INVALID_CELL
+	_refresh_ui()
+	return _forecast.duplicate(true)
+
+
+## Выбрать действие панели. Для repair сразу готовится прогноз к подтверждению.
+func select_action(action: String) -> void:
+	_ensure_initialized()
+	if not _is_player_turn():
+		return
+	if action == MODE_MOVE:
+		_mode = MODE_MOVE
+		_pending.clear()
+		_refresh_ui()
+		return
+	if action != MODE_REPAIR and not TARGET_MODES.has(action):
+		return
+	var availability: Dictionary = CombatPreview.action_availability(_state, _active_id())
+	if not bool(availability.get(action, false)):
+		return
+	_mode = action
+	_pending.clear()
+	if action == MODE_REPAIR:
+		var forecast: Dictionary = CombatPreview.forecast_repair_jam(_state, _active_id())
+		if not forecast.is_empty():
+			_pending = {"action": MODE_REPAIR}
+	_refresh_ui()
+
+
+## Клик по клетке: в режиме перемещения двигает сразу, в режимах действий выбирает цель.
 func click_cell(cell: Vector2i) -> Dictionary:
 	_ensure_initialized()
-	var active_id: String = CombatCore.active_unit_id(_state)
-	if not CombatCore.can_move_to(_state, active_id, cell):
+	if not _is_player_turn() or not GridCore.in_bounds(cell):
 		return _state.duplicate(true)
-	_state = CombatCore.move_unit(_state, active_id, cell, Callable(Game, "check"))
+	var active_id: String = _active_id()
+	if _mode == MODE_MOVE:
+		if not CombatCore.can_move_to(_state, active_id, cell):
+			return _state.duplicate(true)
+		_state = CombatCore.move_unit(_state, active_id, cell, Callable(Game, "check"))
+		_pending.clear()
+		_hover_cell = GridCore.INVALID_CELL
+		_apply_state()
+		return _state.duplicate(true)
+	if _mode == MODE_REPAIR:
+		return _state.duplicate(true)
+	var forecast: Dictionary = CombatPreview.forecast_action(_state, active_id, _mode, cell)
+	if forecast.is_empty():
+		_pending.clear()
+		_refresh_ui()
+		return _state.duplicate(true)
+	_pending = {"action": _mode, "cell": cell}
+	var target_value: Variant = forecast.get("target_id", "")
+	if target_value is String and not String(target_value).is_empty():
+		_pending["target_id"] = String(target_value)
+	_hover_cell = cell
+	_refresh_ui()
+	return _state.duplicate(true)
+
+
+## Подтвердить выбранное действие: выполняет его через CombatState и обновляет сцену.
+func confirm_action() -> Dictionary:
+	_ensure_initialized()
+	if _pending.is_empty() or not _is_player_turn():
+		_pending.clear()
+		_mode = MODE_MOVE
+		_refresh_ui()
+		return _state.duplicate(true)
+	var action: String = String(_pending.get("action", ""))
+	var active_id: String = _active_id()
+	var check_fn: Callable = Callable(Game, "check")
+	var next: Dictionary = _state
+	match action:
+		"attack":
+			var target_id: String = _pending_target_id()
+			if not target_id.is_empty():
+				if CombatCore.melee_plan(_state, active_id, target_id).is_empty():
+					next = CombatCore.resolve_shot(_state, active_id, target_id, false, check_fn)
+				else:
+					next = CombatCore.resolve_melee(_state, active_id, target_id, check_fn)
+		"aimed":
+			var aimed_target: String = _pending_target_id()
+			if not aimed_target.is_empty():
+				next = CombatCore.resolve_shot(_state, active_id, aimed_target, true, check_fn)
+		"push":
+			var push_target: String = _pending_target_id()
+			if not push_target.is_empty():
+				next = CombatCore.resolve_push(_state, active_id, push_target, check_fn)
+		"grenade":
+			var cell_value: Variant = _pending.get("cell", null)
+			if cell_value is Vector2i:
+				next = CombatCore.resolve_grenade(_state, active_id, cell_value, check_fn, Game.rng)
+		"repair":
+			next = CombatCore.repair_jam(_state, active_id, check_fn)
+	_pending.clear()
+	_mode = MODE_MOVE
+	_hover_cell = GridCore.INVALID_CELL
+	_state = next
 	_apply_state()
 	return _state.duplicate(true)
+
+
+## Отменить выбор цели/действия и вернуться в режим перемещения.
+func cancel_action() -> void:
+	_ensure_initialized()
+	_pending.clear()
+	_mode = MODE_MOVE
+	_hover_cell = GridCore.INVALID_CELL
+	_refresh_ui()
 
 
 ## Конец хода (0 AP): передаёт ход следующему юниту через CombatState.
 func end_turn() -> Dictionary:
 	_ensure_initialized()
+	if String(_state.get("status", "")) != CombatCore.STATUS_ONGOING:
+		return _state.duplicate(true)
 	_state = CombatCore.end_turn(_state)
+	_pending.clear()
+	_mode = MODE_MOVE
+	_hover_cell = GridCore.INVALID_CELL
 	_apply_state()
+	return _state.duplicate(true)
+
+
+## Синхронно провести ходы всех активных врагов (ИИ T-013) до хода игрока или конца боя.
+func run_ai_turns() -> Dictionary:
+	_ensure_initialized()
+	if _ai_running:
+		return _state.duplicate(true)
+	_ai_running = true
+	_ai_scheduled = false
+	var stalled: bool = false
+	var guard: int = 0
+	while guard < MAX_AI_TURNS_PER_FRAME:
+		guard += 1
+		if String(_state.get("status", "")) != CombatCore.STATUS_ONGOING:
+			break
+		var active_id: String = CombatCore.active_unit_id(_state)
+		var active: Dictionary = CombatCore.get_unit(_state, active_id)
+		if active.is_empty() or String(active.get("team", "")) != CombatCore.TEAM_ENEMY:
+			break
+		var next: Dictionary = CombatAI.take_turn(
+			_state, active_id, Callable(Game, "check"), Game.rng
+		)
+		if next == _state:
+			stalled = true
+			break
+		_state = next
+		_pending.clear()
+		_mode = MODE_MOVE
+		_apply_state()
+	_ai_running = false
+	if stalled:
+		_ai_scheduled = false
+		set_process(false)
+	else:
+		_sync_ai_schedule()
 	return _state.duplicate(true)
 
 
 func _on_board_cell_clicked(cell: Vector2i) -> void:
 	click_cell(cell)
+
+
+func _on_board_cell_hovered(cell: Vector2i) -> void:
+	hover_cell(cell)
+
+
+func _on_hud_action_pressed(action: String) -> void:
+	select_action(action)
+
+
+func _on_hud_confirm_pressed() -> void:
+	confirm_action()
+
+
+func _on_hud_cancel_pressed() -> void:
+	cancel_action()
 
 
 func _on_end_turn_pressed() -> void:
@@ -86,207 +290,174 @@ func _on_restart_pressed() -> void:
 	start_battle()
 
 
+func _pending_target_id() -> String:
+	var target_value: Variant = _pending.get("target_id", "")
+	if target_value is String and not String(target_value).is_empty():
+		return String(target_value)
+	var cell_value: Variant = _pending.get("cell", null)
+	if cell_value is Vector2i:
+		var occupant: Dictionary = CombatCore.unit_at(_state, cell_value)
+		return String(occupant.get("id", ""))
+	return ""
+
+
+func _active_id() -> String:
+	return CombatCore.active_unit_id(_state)
+
+
+func _is_player_turn() -> bool:
+	if _state.is_empty() or String(_state.get("status", "")) != CombatCore.STATUS_ONGOING:
+		return false
+	var active: Dictionary = CombatCore.get_unit(_state, _active_id())
+	return not active.is_empty() and String(active.get("team", "")) == CombatCore.TEAM_PLAYER
+
+
+func _reset_view_state() -> void:
+	_mode = MODE_MOVE
+	_pending.clear()
+	_hover_cell = GridCore.INVALID_CELL
+	_forecast = {}
+	_availability = {}
+	_view = {}
+
+
 func _build_initial_state() -> Dictionary:
-	var data: Dictionary = _load_battle_data()
-	var obstacles: Array = []
+	var data: Dictionary = BattleSetup.load_battle_data()
+	var obstacle_cells: Array = []
 	if _board != null:
-		var obstacle_cells_value: Variant = _board.call("get_obstacle_cells")
-		if obstacle_cells_value is Array:
-			for cell_value in obstacle_cells_value:
-				if cell_value is Vector2i:
-					obstacles.append({"cell": cell_value, "cover": CombatCore.COVER_FULL})
-	var units: Array = [_build_player_unit(data)]
-	var enemies_value: Variant = data.get("enemies", [])
-	if enemies_value is Array:
-		for enemy_value in enemies_value:
-			if not (enemy_value is Dictionary):
-				continue
-			var enemy: Dictionary = enemy_value
-			var enemy_id: String = String(enemy.get("id", ""))
-			var enemy_cell: Vector2i = _cell_from_data(enemy.get("cell", null))
-			if enemy_id.is_empty() or not GridCore.in_bounds(enemy_cell):
-				continue
-			var max_hp: int = maxi(1, int(enemy.get("max_hp", 1)))
-			units.append({
-				"id": enemy_id,
-				"team": CombatCore.TEAM_ENEMY,
-				"cell": enemy_cell,
-				"hp": max_hp,
-				"max_hp": max_hp,
-				"attributes": {},
-				"skills": {},
-				"perks": [],
-			})
-	return CombatCore.create_state(units, obstacles)
-
-
-func _build_player_unit(data: Dictionary) -> Dictionary:
+		var cells_value: Variant = _board.call("get_obstacle_cells")
+		if cells_value is Array:
+			obstacle_cells = cells_value
 	var actor: Dictionary = {}
 	var actor_value: Variant = Game.state.get("actor", {})
 	if actor_value is Dictionary:
 		actor = actor_value
-	var attributes: Dictionary = {}
-	var attributes_value: Variant = actor.get("attributes", {})
-	if attributes_value is Dictionary:
-		attributes = (attributes_value as Dictionary).duplicate(true)
-	var skills: Dictionary = {}
-	var skills_value: Variant = actor.get("skills", {})
-	if skills_value is Dictionary:
-		skills = (skills_value as Dictionary).duplicate(true)
-	var perks: Array = []
-	var perks_value: Variant = actor.get("perks", [])
-	if perks_value is Array:
-		perks = (perks_value as Array).duplicate()
-	var base_hp: int = maxi(1, int(data.get("player_base_hp", 14)))
-	var max_hp: int = CharacterCore.max_hp(base_hp, actor, _load_perk_defs(perks))
-	var cell: Vector2i = _cell_from_data(data.get("player_cell", null))
-	if not GridCore.in_bounds(cell):
-		cell = FALLBACK_PLAYER_CELL
-	return {
-		"id": PLAYER_UNIT_ID,
-		"team": CombatCore.TEAM_PLAYER,
-		"cell": cell,
-		"hp": max_hp,
-		"max_hp": max_hp,
-		"attributes": attributes,
-		"skills": skills,
-		"perks": perks,
-	}
-
-
-func _load_battle_data() -> Dictionary:
-	if not FileAccess.file_exists(BATTLE_DATA_PATH):
-		push_warning("Battle data not found: %s" % BATTLE_DATA_PATH)
-		return {}
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(BATTLE_DATA_PATH))
-	if parsed is Dictionary:
-		return parsed
-	push_warning("Invalid battle data: %s" % BATTLE_DATA_PATH)
-	return {}
-
-
-func _load_perk_defs(perks: Array) -> Dictionary:
-	var defs: Dictionary = {}
-	for perk_value in perks:
-		var perk_id: String = String(perk_value)
-		if perk_id.is_empty() or defs.has(perk_id):
-			continue
-		var path: String = "%s/%s.json" % [PERKS_DIR, perk_id]
-		if not FileAccess.file_exists(path):
-			continue
-		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
-		if parsed is Dictionary:
-			defs[perk_id] = parsed
-	return defs
-
-
-func _cell_from_data(value: Variant) -> Vector2i:
-	if value is Vector2i:
-		return value
-	if not (value is Array):
-		return GridCore.INVALID_CELL
-	var coords: Array = value
-	if coords.size() != 2:
-		return GridCore.INVALID_CELL
-	var x_value: Variant = coords[0]
-	var y_value: Variant = coords[1]
-	if not ((x_value is int or x_value is float) and (y_value is int or y_value is float)):
-		return GridCore.INVALID_CELL
-	return Vector2i(int(x_value), int(y_value))
+	return BattleSetup.build_state(data, obstacle_cells, actor)
 
 
 func _apply_state() -> void:
 	if _board != null:
-		_board.call("set_units", _state.get("units", []), CombatCore.active_unit_id(_state))
-	if _status_label == null:
-		return
-	var status: String = String(_state.get("status", ""))
-	if _end_turn_button != null:
-		_end_turn_button.disabled = status != CombatCore.STATUS_ONGOING
-	if status == CombatCore.STATUS_VICTORY:
-		_status_label.text = Loc.t(&"ui.battle.status.victory")
-		return
-	if status == CombatCore.STATUS_DEFEAT:
-		_status_label.text = Loc.t(&"ui.battle.status.defeat")
-		return
-	var active: Dictionary = CombatCore.active_unit(_state)
-	_status_label.text = Loc.t(
-		&"ui.battle.status.turn",
-		[
-			_unit_display_name(active),
-			int(active.get("ap", 0)),
-			int(_state.get("round", 1)),
-		]
-	)
+		_board.call("set_units", _state.get("units", []), _active_id())
+	_refresh_ui()
+	_sync_ai_schedule()
 
 
-func _unit_display_name(unit: Dictionary) -> String:
-	if String(unit.get("team", "")) == CombatCore.TEAM_PLAYER:
-		return Loc.t(&"ui.battle.unit.player")
-	return Loc.t(&"ui.battle.unit.enemy")
+func _refresh_ui() -> void:
+	_refresh_view()
+	if _hud != null:
+		_hud.call("update", _state, _view)
+	_update_board_highlights()
+
+
+func _refresh_view() -> void:
+	if not _is_player_turn():
+		_pending.clear()
+		if _mode != MODE_MOVE:
+			_mode = MODE_MOVE
+		_forecast = {}
+	else:
+		_forecast = _compute_forecast(_active_id())
+	_availability = CombatPreview.action_availability(_state, PLAYER_UNIT_ID)
+	_view = {
+		"mode": _mode,
+		"pending": _pending.duplicate(true),
+		"forecast": _forecast.duplicate(true),
+		"availability": _availability.duplicate(true),
+	}
+
+
+func _compute_forecast(active_id: String) -> Dictionary:
+	if not _pending.is_empty():
+		var pending_action: String = String(_pending.get("action", ""))
+		if pending_action == MODE_REPAIR or pending_action == "repair_jam":
+			return CombatPreview.forecast_repair_jam(_state, active_id)
+		var cell_value: Variant = _pending.get("cell", null)
+		if cell_value is Vector2i:
+			return CombatPreview.forecast_action(
+				_state, active_id, pending_action, cell_value
+			)
+		return {}
+	if _hover_cell == GridCore.INVALID_CELL:
+		return {}
+	if _mode == MODE_MOVE:
+		return CombatPreview.forecast_move(_state, active_id, _hover_cell)
+	if _mode == MODE_REPAIR:
+		return CombatPreview.forecast_repair_jam(_state, active_id)
+	return CombatPreview.forecast_action(_state, active_id, _mode, _hover_cell)
+
+
+func _update_board_highlights() -> void:
+	if _board == null:
+		return
+	if not _is_player_turn():
+		_board.call("clear_highlights")
+		return
+	var active_id: String = _active_id()
+	var zones: Dictionary = {}
+	if _mode == MODE_MOVE:
+		var reachable: Array[Vector2i] = CombatCore.reachable_cells(_state, active_id)
+		if not reachable.is_empty():
+			zones["reachable"] = reachable
+	if String(_forecast.get("action", "")) == "move":
+		var path_value: Variant = _forecast.get("path", [])
+		if path_value is Array and not (path_value as Array).is_empty():
+			zones["path"] = path_value
+	var target_cell: Vector2i = GridCore.INVALID_CELL
+	var has_target: bool = false
+	if not _pending.is_empty():
+		var pending_cell: Variant = _pending.get("cell", null)
+		if pending_cell is Vector2i:
+			target_cell = pending_cell
+			has_target = true
+	elif _hover_cell != GridCore.INVALID_CELL:
+		target_cell = _hover_cell
+		has_target = true
+	var is_target_mode: bool = TARGET_MODES.has(_mode)
+	if has_target and is_target_mode:
+		zones["target"] = [target_cell]
+		var highlight: Dictionary = CombatPreview.highlights(_state, active_id, target_cell)
+		var line_value: Variant = highlight.get("line", [])
+		if line_value is Array and not (line_value as Array).is_empty():
+			var line_kind: String = "los" if bool(highlight.get("los", false)) else "los_blocked"
+			zones[line_kind] = line_value
+		_add_zone(zones, "target_half", highlight.get("target_half", null))
+		_add_zone(zones, "target_full", highlight.get("target_full", null))
+		_add_zone(zones, "self_half", highlight.get("self_half", null))
+		_add_zone(zones, "self_full", highlight.get("self_full", null))
+	if String(_forecast.get("action", "")) == "grenade":
+		_add_zone(zones, "blast", _forecast.get("blast_cells", null))
+		_add_zone(zones, "scatter", _forecast.get("scatter_cells", null))
+	_board.call("set_highlights", zones)
+
+
+func _add_zone(zones: Dictionary, kind: String, value: Variant) -> void:
+	if not (value is Array):
+		return
+	var cells: Array[Vector2i] = []
+	for cell_value in (value as Array):
+		if cell_value is Vector2i:
+			cells.append(cell_value)
+	if not cells.is_empty():
+		zones[kind] = cells
+
+
+func _sync_ai_schedule() -> void:
+	var schedule: bool = false
+	if not _ai_running and not _state.is_empty() and String(_state.get("status", "")) == CombatCore.STATUS_ONGOING:
+		var active: Dictionary = CombatCore.get_unit(_state, _active_id())
+		if not active.is_empty() and String(active.get("team", "")) == CombatCore.TEAM_ENEMY:
+			schedule = true
+	_ai_scheduled = schedule
+	set_process(schedule)
 
 
 func _build_ui() -> void:
-	var background_layer := CanvasLayer.new()
-	background_layer.name = "BackgroundLayer"
-	background_layer.layer = -1
-	add_child(background_layer)
-	var background := ColorRect.new()
-	background.name = "Background"
-	background.color = Color("0f1418")
-	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	background_layer.add_child(background)
-
-	var ui_layer := CanvasLayer.new()
-	ui_layer.name = "UILayer"
-	ui_layer.layer = 5
-	add_child(ui_layer)
-	var margin := MarginContainer.new()
-	margin.name = "HUD"
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	margin.add_theme_constant_override("margin_left", 16)
-	margin.add_theme_constant_override("margin_top", 16)
-	margin.add_theme_constant_override("margin_right", 16)
-	margin.add_theme_constant_override("margin_bottom", 16)
-	ui_layer.add_child(margin)
-	var column := VBoxContainer.new()
-	column.name = "Column"
-	column.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	column.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_theme_constant_override("separation", 8)
-	margin.add_child(column)
-	var title := Label.new()
-	title.name = "Title"
-	title.text = Loc.t(&"ui.battle.title")
-	title.add_theme_font_size_override("font_size", 20)
-	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(title)
-	_status_label = Label.new()
-	_status_label.name = "Status"
-	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(_status_label)
-	_hint_label = Label.new()
-	_hint_label.name = "Hint"
-	_hint_label.text = Loc.t(&"ui.battle.hint")
-	_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint_label.custom_minimum_size = Vector2(360, 0)
-	_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(_hint_label)
-	var buttons := HBoxContainer.new()
-	buttons.name = "Buttons"
-	buttons.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	buttons.add_theme_constant_override("separation", 8)
-	column.add_child(buttons)
-	_end_turn_button = Button.new()
-	_end_turn_button.name = "EndTurn"
-	_end_turn_button.text = Loc.t(&"ui.battle.button.end_turn")
-	_end_turn_button.pressed.connect(_on_end_turn_pressed)
-	buttons.add_child(_end_turn_button)
-	_restart_button = Button.new()
-	_restart_button.name = "Restart"
-	_restart_button.text = Loc.t(&"ui.battle.button.restart")
-	_restart_button.pressed.connect(_on_restart_pressed)
-	buttons.add_child(_restart_button)
+	_hud = BattleHudScript.new()
+	_hud.name = "UILayer"
+	add_child(_hud)
+	_hud.call("build")
+	_hud.connect(&"action_pressed", _on_hud_action_pressed)
+	_hud.connect(&"confirm_pressed", _on_hud_confirm_pressed)
+	_hud.connect(&"cancel_pressed", _on_hud_cancel_pressed)
+	_hud.connect(&"end_turn_pressed", _on_end_turn_pressed)
+	_hud.connect(&"restart_pressed", _on_restart_pressed)
