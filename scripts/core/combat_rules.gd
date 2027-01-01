@@ -477,7 +477,7 @@ static func is_engaged(state: Dictionary, unit: Variant) -> bool:
 		var other_cell: Variant = other.get("cell", null)
 		if not (other_cell is Vector2i) or not GridCore.in_bounds(other_cell):
 			continue
-		if _grid_distance(unit_cell, other_cell) == MELEE_RANGE:
+		if grid_distance(unit_cell, other_cell) == MELEE_RANGE:
 			return true
 	return false
 
@@ -614,7 +614,7 @@ static func resolve_melee(
 	var to_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
 	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(to_cell):
 		return next
-	if _grid_distance(from_cell, to_cell) != MELEE_RANGE:
+	if grid_distance(from_cell, to_cell) != MELEE_RANGE:
 		return next
 	var difficulty: int = BASE_ATTACK_DIFFICULTY
 	var actor: Dictionary = _actor_for(attacker)
@@ -1009,7 +1009,7 @@ static func _shot_plan(
 	var to_cell: Vector2i = target.get("cell", GridCore.INVALID_CELL)
 	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(to_cell) or from_cell == to_cell:
 		return {}
-	var distance: int = _grid_distance(from_cell, to_cell)
+	var distance: int = grid_distance(from_cell, to_cell)
 	if distance > int(weapon.get("range", 0)):
 		return {}
 	if not has_los(state, from_cell, to_cell):
@@ -1047,9 +1047,9 @@ static func _auto_attackers(
 		var other_cell: Variant = other.get("cell", null)
 		if not (other_cell is Vector2i) or not GridCore.in_bounds(other_cell):
 			continue
-		if _grid_distance(from_cell, other_cell) != MELEE_RANGE:
+		if grid_distance(from_cell, other_cell) != MELEE_RANGE:
 			continue
-		if _grid_distance(target_cell, other_cell) == MELEE_RANGE:
+		if grid_distance(target_cell, other_cell) == MELEE_RANGE:
 			continue
 		if weapon_def(state, String(other.get("weapon_id", ""))).is_empty():
 			continue
@@ -1142,7 +1142,7 @@ static func _push_plan(state: Dictionary, unit_id: String, target_id: String) ->
 	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(target_cell):
 		return {}
 	var direction: Vector2i = target_cell - from_cell
-	if _grid_distance(from_cell, target_cell) != MELEE_RANGE:
+	if grid_distance(from_cell, target_cell) != MELEE_RANGE:
 		return {}
 	var destination: Vector2i = target_cell
 	for _step in range(PUSH_DISTANCE):
@@ -1164,7 +1164,7 @@ static func _grenade_plan(state: Dictionary, unit_id: String, target_cell: Vecto
 	var from_cell: Vector2i = thrower.get("cell", GridCore.INVALID_CELL)
 	if not GridCore.in_bounds(from_cell) or not GridCore.in_bounds(target_cell):
 		return {}
-	var distance: int = _grid_distance(from_cell, target_cell)
+	var distance: int = grid_distance(from_cell, target_cell)
 	if distance < 1 or distance > GRENADE_RANGE:
 		return {}
 	if not obstacle_at(state, target_cell).is_empty():
@@ -1205,7 +1205,7 @@ static func _grenade_hits(next: Dictionary, center: Vector2i, full_damage: int) 
 	for other_id in turn_order(next):
 		var other: Dictionary = get_unit(next, other_id)
 		var other_cell: Vector2i = other.get("cell", GridCore.INVALID_CELL)
-		var distance: int = _grid_distance(other_cell, center)
+		var distance: int = grid_distance(other_cell, center)
 		if distance > GRENADE_RADIUS:
 			continue
 		var damage: int = full_damage if distance == 0 else half_damage
@@ -1257,7 +1257,7 @@ static func _can_act(state: Dictionary, unit_id: String) -> bool:
 
 
 ## Манхэттенская дистанция в клетках (движение и дальность — ортогональные).
-static func _grid_distance(from_cell: Vector2i, to_cell: Vector2i) -> int:
+static func grid_distance(from_cell: Vector2i, to_cell: Vector2i) -> int:
 	return absi(from_cell.x - to_cell.x) + absi(from_cell.y - to_cell.y)
 
 
